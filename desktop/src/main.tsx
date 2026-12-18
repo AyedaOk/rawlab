@@ -1,21 +1,17 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Aperture,
   ArrowDownToLine,
   ArrowLeft,
-  Blend,
   Check,
   ChevronDown,
-  Columns2,
   Eye,
   EyeOff,
   FolderOpen,
   Grid2X2,
   ImagePlus,
   Layers,
-  Maximize,
-  Minus,
   Plus,
   RotateCcw,
   Settings2,
@@ -29,8 +25,6 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  renderRawDetail,
-  type ResidualSettings,
   processRaw,
   exportDestination,
   exportLinearDestination,
@@ -49,7 +43,8 @@ import { defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
 import BatchDialog from "./BatchDialog";
 import { useLibrary } from "./useLibrary";
-import { useOverviewPreview } from "./useOverviewPreview";
+import IconButton from "./IconButton";
+import { useViewport } from "./useViewport";
 import { initialLayer, type Layer, type Photo } from "./usePhotoPersistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
@@ -59,98 +54,8 @@ import DepthRangeControls from "./DepthRangeControls";
 function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
   return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
 }
-function IconButton({
-  label,
-  children,
-  onClick,
-  pressed,
-}: {
-  label: string;
-  children: React.ReactNode;
-  onClick: () => void;
-  pressed?: boolean;
-}) {
-  return (
-    <button
-      className={`icon ${pressed ? "active" : ""}`}
-      aria-label={label}
-      title={label}
-      aria-pressed={pressed}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
-}
-
-function ResidualControls({ active, disabled, settings, toggle, select }: {
-  active: boolean;
-  disabled: boolean;
-  settings: ResidualSettings;
-  toggle: () => void;
-  select: (settings: ResidualSettings) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: PointerEvent) => {
-      if (!panel.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      trigger.current?.focus();
-    };
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
-
-  return (
-    <div className="residual-controls" ref={panel}>
-      <button className={`icon ${active ? "active" : ""}`} aria-label="Denoise residual"
-        title="Denoise residual" aria-pressed={active} disabled={disabled} onClick={toggle}>
-        <Blend size={18} />
-      </button>
-      <button ref={trigger} className="icon residual-options" aria-label="Residual settings"
-        title="Residual settings" aria-expanded={open} aria-controls="residual-settings"
-        disabled={disabled} onClick={() => setOpen(!open)}>
-        <ChevronDown size={14} />
-      </button>
-      {open && !disabled && (
-        <div className="preset-popover residual-popover" id="residual-settings" role="region" aria-label="Denoise residual settings">
-          <strong>Denoise residual</strong>
-          <div className="segmented" role="group" aria-label="Residual view">
-            {([["luminance", "Luminance"], ["chroma", "Chroma"], ["rgb", "RGB"]] as const).map(([mode, label]) => (
-              <button key={mode} className={settings.mode === mode ? "chosen" : ""} aria-pressed={settings.mode === mode}
-                onClick={() => select({ ...settings, mode })}>{label}</button>
-            ))}
-          </div>
-          <strong>Amplification</strong>
-          <div className="segmented" role="group" aria-label="Amplification">
-            {([2, 4, 8, 16] as const).map((gain) => (
-              <button key={gain} className={settings.gain === gain ? "chosen" : ""} aria-pressed={settings.gain === gain}
-                onClick={() => select({ ...settings, gain })}>{gain}×</button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 function App() {
   const [layerId, setLayerId] = useState(0);
-  const [zoom, setZoom] = useState(1);
-  const [pixelZoom, setPixelZoom] = useState(false);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const panPosition = useRef({ x: 0, y: 0 });
-  const [panning, setPanning] = useState(false);
-  const [spacePan, setSpacePan] = useState(false);
   const mark = useRef<Mark | null>(null);
   const maskOverlay = useRef<MaskOverlayHandle>(null);
   const maskGuides = useRef<MaskGuidesHandle>(null);
@@ -164,47 +69,8 @@ function App() {
       window.removeEventListener("scroll", invalidate, true);
     };
   }, []);
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (
-        e.code === "Space" &&
-        !(e.target as HTMLElement).closest("input,textarea,select,button")
-      ) {
-        e.preventDefault();
-        setSpacePan(true);
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === "Space") setSpacePan(false);
-    };
-    const blur = () => setSpacePan(false);
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", blur);
-    };
-  }, []);
-  const panStart = useRef<{
-    x: number;
-    y: number;
-    originX: number;
-    originY: number;
-  } | null>(null);
-  const panFrame = useRef<number | null>(null);
-  const wheelFrame = useRef<number | null>(null);
-  const wheelPending = useRef<{ delta: number; x: number; y: number } | null>(null);
-  const [compare, setCompare] = useState(false);
-  const [showResidual, setShowResidual] = useState(false);
-  const [residualSettings, setResidualSettings] = useState<ResidualSettings>({ mode: "luminance", gain: 8 });
-  const [split, setSplit] = useState(50);
   const [quality, setQuality] = useState(false);
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
-  const [detailView, setDetailView] = useState<{
-    key: string; url: string; beforeUrl?: string; x: number; y: number; width: number; height: number; residualDisplay?: string;
-  } | null>(null);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("");
   const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
@@ -238,7 +104,6 @@ function App() {
     if (!isDesktop()) return;
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
-  const detailCache = useRef(new Map<string, string>());
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (closing.current) return;
@@ -374,152 +239,31 @@ function App() {
   const filterPanel = useRef<HTMLDivElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const presetDialog = useRef<HTMLDialogElement>(null);
-  const frame = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
-  const [imageSize, setImageSize] = useState({ width: 1600, height: 1060 });
+  const active = photo.layers.find((l) => l.id === layerId) ?? photo.layers[0];
   const {
-    rawView, rawBusy, rawError, setRawError, refreshRaw, previewDimension, canRecomposePreview,
-    processedCurrent, rendered, pendingChanges, updatingPreview, residual, residualDisplay,
-    draftUrl, residualUrl, displayUrl, beforeUrl, setAdjusting,
-  } = useOverviewPreview({
+    preview, resetViewport, canvas, frame, frameStyle, imageRatio, zoom, pixelZoom, spacePan, panning,
+    panHandlers, toolbar, images,
+  } = useViewport({
     photo, currentId, setPhotos, library, processing, setProgress, recipeFor, recipeKey, exportKind,
-    quality, editingMask, showResidual, residualSettings, canvasSize, pixelZoom, compare, pan, zoom,
-    clearDetail: () => setDetailView(null), prepareDetail,
-  });
-  const rawViewRef = useRef(rawView);
-  rawViewRef.current = rawView;
-  const sourceSize = rawView?.id === currentId
-    ? { width: rawView.sourceWidth, height: rawView.sourceHeight } : imageSize;
-  const imageRatio = sourceSize.width / sourceSize.height;
-  const fitWidth = Math.min(canvasSize.width, canvasSize.height * imageRatio);
-  const frameWidth = pixelZoom ? sourceSize.width : fitWidth;
-  const frameHeight = frameWidth / imageRatio;
-  function boundPan(x: number, y: number, zoomValue = zoom, pixelMode = pixelZoom) {
-    const width = pixelMode ? sourceSize.width : fitWidth;
-    const height = width / imageRatio;
-    const maxX = Math.max(0, (width * zoomValue - canvasSize.width) / 2);
-    const maxY = Math.max(
-      0,
-      (height * zoomValue - canvasSize.height) / 2,
-    );
-    return {
-      x: Math.max(-maxX, Math.min(maxX, x)),
-      y: Math.max(-maxY, Math.min(maxY, y)),
-    };
-  }
-  function applyPanVisual(value: { x: number; y: number }) {
-    panPosition.current = value;
-    maskRect.current = null;
-    if (panFrame.current !== null) return;
-    panFrame.current = requestAnimationFrame(() => {
-      panFrame.current = null;
-      if (frame.current)
-        frame.current.style.transform = `translate(${panPosition.current.x}px, ${panPosition.current.y}px) scale(${zoom})`;
-    });
-  }
-  function flushPanVisual() {
-    if (panFrame.current !== null) {
-      cancelAnimationFrame(panFrame.current);
-      panFrame.current = null;
-    }
-    if (frame.current)
-      frame.current.style.transform = `translate(${panPosition.current.x}px, ${panPosition.current.y}px) scale(${zoom})`;
-  }
-  function finishPan() {
-    if (!panStart.current) return;
-    panStart.current = null;
-    setPanning(false);
-    panPosition.current = boundPan(panPosition.current.x, panPosition.current.y);
-    flushPanVisual();
-    setPan(panPosition.current);
-  }
-  function changeZoom(value: number, pixelMode = pixelZoom, anchor = { x: 0, y: 0 }) {
-    if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
-    wheelFrame.current = null;
-    wheelPending.current = null;
-    if (value === zoom && pixelMode === pixelZoom) return;
-    finishPan();
-    const factor = (pixelMode ? sourceSize.width : fitWidth) * value / (frameWidth * zoom);
-    const nextPan = boundPan(
-      anchor.x - (anchor.x - panPosition.current.x) * factor,
-      anchor.y - (anchor.y - panPosition.current.y) * factor, value, pixelMode);
-    setPixelZoom(pixelMode);
-    setZoom(value);
-    setPan(nextPan);
-  }
-  function fitImage() {
-    changeZoom(1, false);
-    setPan({ x: 0, y: 0 });
-  }
-  function handlePreviewWheel(event: WheelEvent) {
-    if (event.shiftKey && editingMask && active.id !== 0 && (maskTool === "Brush" || maskTool === "Erase")) {
+    quality, editingMask, maskRect, mark,
+    handleBrushWheel(event) {
+      if (!event.shiftKey || !editingMask || active.id === 0 || (maskTool !== "Brush" && maskTool !== "Erase")) return false;
       event.preventDefault();
       const delta = event.deltaY || event.deltaX;
       if (!processing && !mark.current && delta)
         setBrushSizes((sizes) => ({ ...sizes,
           [brushKind]: Math.max(.2, Math.min(50, sizes[brushKind] - Math.sign(delta))) }));
-      return;
-    }
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    if (mark.current) return;
-    const pending = wheelPending.current;
-    wheelPending.current = {
-      delta: (pending?.delta ?? 0) + event.deltaY,
-      x: event.clientX,
-      y: event.clientY,
-    };
-    if (wheelFrame.current !== null) return;
-    wheelFrame.current = requestAnimationFrame(() => {
-      wheelFrame.current = null;
-      const next = wheelPending.current;
-      wheelPending.current = null;
-      if (!next || !frame.current) return;
-      const currentZoom = zoom;
-      const minimumZoom = pixelZoom ? Math.min(1, fitWidth / sourceSize.width) : 0.5;
-      let nextZoom = Math.max(minimumZoom, Math.min(3, currentZoom * Math.pow(1.0015, -next.delta)));
-      if (nextZoom === currentZoom) return;
-      let nextPixelZoom = pixelZoom;
-      if (!pixelZoom && rawView?.id === currentId) {
-        if (fitWidth * nextZoom >= imageSize.width) {
-          nextZoom = fitWidth * nextZoom / rawView.sourceWidth;
-          nextPixelZoom = true;
-        }
-      }
-      const bounds = canvas.current!.getBoundingClientRect();
-      changeZoom(nextZoom, nextPixelZoom, {
-        x: next.x - bounds.left - bounds.width / 2,
-        y: next.y - bounds.top - bounds.height / 2,
-      });
-    });
-  }
-  useEffect(() => {
-    const element = canvas.current;
-    element?.addEventListener("wheel", handlePreviewWheel, { passive: false });
-    return () => element?.removeEventListener("wheel", handlePreviewWheel);
+      return true;
+    },
   });
-  useLayoutEffect(() => {
-    // Dragging owns the live transform; preview renders must not restore the
-    // last committed pan. Commit zoom/resize changes before the next paint.
-    if (panStart.current) return;
-    const bounded = boundPan(pan.x, pan.y);
-    panPosition.current = bounded;
-    maskRect.current = null;
-    flushPanVisual();
-    if (bounded.x !== pan.x || bounded.y !== pan.y) setPan(bounded);
-  }, [pan, zoom, frameWidth, frameHeight, canvasSize.width, canvasSize.height, library]);
-  useEffect(() => () => {
-    if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
-    if (dividerFrame.current !== null) cancelAnimationFrame(dividerFrame.current);
-    if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
-  }, []);
+  const {
+    rawView, rawBusy, rawError, setRawError, refreshRaw, previewDimension, canRecomposePreview,
+    processedCurrent, pendingChanges, updatingPreview, setAdjusting,
+  } = preview;
+  const rawViewRef = useRef(rawView);
+  rawViewRef.current = rawView;
   const dialog = useRef<HTMLDialogElement>(null);
   const nextLayer = useRef(1);
-  const dragging = useRef(false);
-  const dividerRect = useRef<DOMRect | null>(null);
-  const dividerValue = useRef(50);
-  const dividerFrame = useRef<number | null>(null);
   useEffect(() => {
     if (settings) dialog.current?.showModal();
   }, [settings]);
@@ -569,20 +313,8 @@ function App() {
       document.removeEventListener("keydown", escape);
     };
   }, [filtersOpen]);
-  useEffect(() => {
-    if (!canvas.current) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setCanvasSize({
-        width: entry.contentRect.width,
-        height: entry.contentRect.height,
-      }),
-    );
-    observer.observe(canvas.current);
-    return () => observer.disconnect();
-  }, [library]);
   const editLocked = externalLock || (isDesktop() && !!photo.rawPath && !recipeLoaded);
   const selectedRawCount = selection.filter((id) => photos.find((item) => item.id === id)?.rawPath).length;
-  const active = photo.layers.find((l) => l.id === layerId) ?? photo.layers[0];
   useEffect(() => {
     mark.current = null;
     maskRect.current = null;
@@ -693,64 +425,6 @@ function App() {
       setProgress("");
     }
   }
-  function prepareDetail(path: string, processed: Photo["processed"], detailRecipe: ReturnType<typeof recipeFor>) {
-    if (!rawView) throw new Error("Missing RAW preview");
-    const sourceWidth = rawView.sourceWidth;
-    const sourceHeight = rawView.sourceHeight;
-    const sourceScale = Math.max(zoom, 0.0001);
-    const overscan = 96 / sourceScale;
-    const frameLeft = (canvasSize.width - sourceWidth * sourceScale) / 2 + pan.x;
-    const frameTop = (canvasSize.height - sourceHeight * sourceScale) / 2 + pan.y;
-    const x = Math.max(0, Math.floor(-frameLeft / sourceScale - overscan));
-    const y = Math.max(0, Math.floor(-frameTop / sourceScale - overscan));
-    const width = Math.min(sourceWidth - x, Math.ceil(canvasSize.width / sourceScale + overscan * 2), 4096);
-    const height = Math.min(sourceHeight - y, Math.ceil(canvasSize.height / sourceScale + overscan * 2), 4096);
-    const target = residual && processed ? "residual" : processed?.resultId ? "processed" : "original";
-    const originalIdentity = `${path}:${rawView.sourceVersion ?? ""}`;
-    const identity = processed?.resultId || originalIdentity;
-    const geometryKey = JSON.stringify(detailRecipe);
-    const detailIdentity = `${identity}:${residualDisplay ?? target}:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}`;
-    const detailKey = `${detailIdentity}:${geometryKey}:${x}:${y}:${width}:${height}`;
-    const beforeKey = target === "processed"
-      ? `${originalIdentity}:original:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}:${x}:${y}:${width}:${height}` : detailKey;
-    const key = `${detailKey}:${beforeKey}`;
-    if (pixelZoom) setDetailView((current) => current?.key.startsWith(`${detailIdentity}:`)
-      ? current : null);
-    return async (current: () => boolean) => {
-      const load = async (cacheKey: string, requestTarget: typeof target | "original", resultId?: string) => {
-        let url = detailCache.current.get(cacheKey);
-        if (!url) {
-          const result = await renderRawDetail(path, requestTarget, resultId, x, y, width, height, detailRecipe, quality,
-            requestTarget === "residual" ? residualSettings : undefined);
-          if (result.sourceVersion && rawView.sourceVersion && result.sourceVersion !== rawView.sourceVersion)
-            throw new Error("Source changed while rendering detail; retry");
-          url = `data:image/png;base64,${result.png}`;
-        }
-        const image = new Image();
-        image.src = url;
-        await image.decode();
-        detailCache.current.delete(cacheKey);
-        detailCache.current.set(cacheKey, url);
-        let bytes = [...detailCache.current.values()].reduce((sum, value) => sum + value.length, 0);
-        while (detailCache.current.size > 12 || bytes > 32 * 1024 * 1024) {
-          const oldest = detailCache.current.keys().next().value!;
-          bytes -= detailCache.current.get(oldest)!.length;
-          detailCache.current.delete(oldest);
-        }
-        return url;
-      };
-      if (pixelZoom && width > 0 && height > 0 && (!residual || processed)) {
-        const url = await load(detailKey, target, processed?.resultId);
-        if (!current()) return;
-        setDetailView({key, url, beforeUrl: detailCache.current.get(beforeKey), x, y, width, height, residualDisplay});
-        if (compare && target === "processed") {
-          const beforeUrl = await load(beforeKey, "original");
-          if (!current()) return;
-          setDetailView({key, url, beforeUrl, x, y, width, height});
-        }
-      }
-    };
-  }
   function restoreHistory(redo = false) {
     if (closing.current || processing || editLocked) return;
     const h = history.current.get(photo.id);
@@ -824,13 +498,8 @@ function App() {
     }
   }
   function resetEditor() {
-    setPan({ x: 0, y: 0 });
-    panStart.current = null;
-    setPanning(false);
+    resetViewport();
     setLayerId(0);
-    setZoom(1);
-    setPixelZoom(false);
-    setSplit(50);
     setFiltersOpen(false);
   }
   function exportSelectedBatch() {
@@ -839,25 +508,6 @@ function App() {
       .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
     return batch.start(sources, (isCancelled) => restoreBatchRecipes(selectedPhotos, isCancelled));
-  }
-  function applyDividerVisual(value: number) {
-    const clamped = Math.max(2, Math.min(98, value));
-    dividerValue.current = clamped;
-    if (dividerFrame.current !== null) return;
-    dividerFrame.current = requestAnimationFrame(() => {
-      dividerFrame.current = null;
-      frame.current?.style.setProperty("--comparison-split", `${dividerValue.current}%`);
-    });
-  }
-  function flushDividerVisual() {
-    if (dividerFrame.current !== null) {
-      cancelAnimationFrame(dividerFrame.current);
-      dividerFrame.current = null;
-    }
-    frame.current?.style.setProperty("--comparison-split", `${dividerValue.current}%`);
-  }
-  function moveDivider(clientX: number, rect = dividerRect.current) {
-    if (rect?.width) applyDividerVisual(((clientX - rect.left) / rect.width) * 100);
   }
   function maskPoint(x: number, y: number): [number, number] {
     const r = maskRect.current ?? frame.current!.getBoundingClientRect();
@@ -1157,82 +807,12 @@ function App() {
                   </IconButton>
                   <span>{photo.name}</span>
                 </div>
-                <div className="tools">
-                  <IconButton
-                    label="Before and after"
-                    pressed={compare && !residual}
-                    onClick={() => { setShowResidual(false); setCompare(residual || !compare); }}
-                  >
-                    <Columns2 size={18} />
-                  </IconButton>
-                  {isDesktop() && photo.rawPath && (
-                    <ResidualControls key={photo.id} active={residual} disabled={!photo.processed} settings={residualSettings}
-                      toggle={() => { setShowResidual(!residual); setCompare(false); }}
-                      select={(settings) => { setResidualSettings(settings); setShowResidual(true); setCompare(false); }} />
-                  )}
-                  <span className="separator" />
-                   <IconButton
-                     label="Zoom out"
-                     onClick={() => changeZoom(Math.max(pixelZoom ? Math.min(1, fitWidth / sourceSize.width) : 0.5, zoom - 0.25))}
-                  >
-                    <Minus size={17} />
-                  </IconButton>
-                   <button className="zoom" onClick={fitImage}>
-                     {!pixelZoom && zoom === 1 ? "Fit" : `${Math.round(frameWidth * zoom / sourceSize.width * 100)}%`}
-                   </button>
-                   <IconButton
-                     label="Zoom in"
-                     onClick={() => changeZoom(Math.min(3, zoom + 0.25))}
-                  >
-                    <Plus size={17} />
-                  </IconButton>
-                   <IconButton label="Fit image" onClick={fitImage}>
-                     <Maximize size={17} />
-                   </IconButton>
-                   <IconButton
-                     label="1:1"
-                     pressed={pixelZoom && zoom === 1}
-                     onClick={() => changeZoom(1, true)}
-                   >
-                     <span className="zoom-one-to-one">1:1</span>
-                   </IconButton>
-                </div>
+                {toolbar}
               </div>
               <div
-                  className={`canvas ${zoom > 1 || pixelZoom ? "can-pan" : ""} ${panning ? "panning" : ""} ${editingMask && active.id !== 0 ? "mask-pointing" : ""}`}
-                 ref={canvas}
-                 onPointerDown={(e) => {
-                  if (
-                    e.button !== 0 ||
-                     (zoom <= 1 && !pixelZoom) ||
-                    (e.target as HTMLElement).closest("button,input")
-                  )
-                    return;
-                  e.preventDefault();
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  panStart.current = {
-                    x: e.clientX,
-                    y: e.clientY,
-                    originX: panPosition.current.x,
-                    originY: panPosition.current.y,
-                  };
-                  setPanning(true);
-                }}
-                onPointerMove={(e) => {
-                  const start = panStart.current;
-                  if (start)
-                    applyPanVisual(boundPan(
-                      start.originX + e.clientX - start.x,
-                      start.originY + e.clientY - start.y,
-                    ));
-                }}
-                onPointerUp={(e) => {
-                  finishPan();
-                  if (e.currentTarget.hasPointerCapture(e.pointerId))
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                }}
-                onPointerCancel={finishPan}
-                onLostPointerCapture={finishPan}
+                className={`canvas ${zoom > 1 || pixelZoom ? "can-pan" : ""} ${panning ? "panning" : ""} ${editingMask && active.id !== 0 ? "mask-pointing" : ""}`}
+                ref={canvas}
+                {...panHandlers}
               >
                 <div
                   ref={frame}
@@ -1312,111 +892,9 @@ function App() {
                     maskRect.current = null;
                     maskOverlay.current?.draw(null);
                   }}
-                  style={{
-                    "--comparison-split": `${split}%`,
-                    backgroundColor: residual ? "#808080" : undefined,
-                    width: frameWidth,
-                    height: frameHeight,
-                  } as React.CSSProperties}
+                  style={frameStyle}
                 >
-                  <img
-                    className="main-photo"
-                    draggable={false}
-                     onLoad={(e) => {
-                       setImageSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight });
-                     }}
-                     src={displayUrl}
-                     alt={residual ? `Denoise residual for ${photo.name}` : photo.name}
-                     style={residual && !draftUrl && !residualUrl ? { visibility: "hidden" } : undefined}
-                   />
-                   {pixelZoom && detailView && detailView.residualDisplay === residualDisplay && (
-                     <img
-                       className="detail-tile"
-                       src={detailView.url}
-                       alt="Source-resolution detail"
-                       draggable={false}
-                       style={{left: detailView.x, top: detailView.y, width: detailView.width, height: detailView.height}}
-                     />
-                   )}
-                  {compare && !residual && (
-                    <>
-                      <span className="before-tag">Before</span>
-                      <span className="after-tag">
-                        {rendered ? "After" : "After · no processing yet"}
-                      </span>
-                      <div
-                        className="comparison-shade"
-                        style={{
-                          width: "100%",
-                          clipPath: "inset(0 calc(100% - var(--comparison-split)) 0 0)",
-                        }}
-                      >
-                        <img
-                          src={beforeUrl}
-                          alt="Original before processing"
-                          draggable={false}
-                        />
-                        {pixelZoom && detailView?.beforeUrl && (
-                          <img
-                            className="detail-tile"
-                            src={detailView.beforeUrl}
-                            alt="Original source-resolution detail"
-                            draggable={false}
-                            style={{left: detailView.x, top: detailView.y, width: detailView.width, height: detailView.height}}
-                          />
-                        )}
-                      </div>
-                      <button
-                        className="split-line"
-                        style={{ left: "var(--comparison-split)" }}
-                        role="separator"
-                        aria-label="Before after divider"
-                        aria-orientation="vertical"
-                        aria-valuemin={2}
-                        aria-valuemax={98}
-                        aria-valuenow={Math.round(split)}
-                        onPointerDown={(e) => {
-                          dragging.current = true;
-                          dividerRect.current = frame.current?.getBoundingClientRect() ?? null;
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          moveDivider(e.clientX);
-                        }}
-                        onPointerMove={(e) => {
-                          if (dragging.current) moveDivider(e.clientX);
-                        }}
-                        onPointerUp={(e) => {
-                          dragging.current = false;
-                          flushDividerVisual();
-                          setSplit(dividerValue.current);
-                          dividerRect.current = null;
-                          e.currentTarget.releasePointerCapture(e.pointerId);
-                        }}
-                        onPointerCancel={() => {
-                          dragging.current = false;
-                          flushDividerVisual();
-                          setSplit(dividerValue.current);
-                          dividerRect.current = null;
-                        }}
-                        onLostPointerCapture={() => {
-                          dragging.current = false;
-                          flushDividerVisual();
-                          setSplit(dividerValue.current);
-                          dividerRect.current = null;
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                            e.preventDefault();
-                            const next = split + (e.key === "ArrowLeft" ? -2 : 2);
-                            applyDividerVisual(next);
-                            flushDividerVisual();
-                            setSplit(dividerValue.current);
-                          }
-                        }}
-                      >
-                        <Columns2 size={17} />
-                      </button>
-                    </>
-                  )}
+                  {images}
                   {editingMask && active.id !== 0 && (
                     <MaskOverlay key={`${photo.id}:${active.id}`} ref={maskOverlay} {...active}
                       depthPng={active.depth ? photo.depthMaps?.[active.depth.map]?.png : undefined}
