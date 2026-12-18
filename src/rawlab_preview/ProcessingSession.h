@@ -236,6 +236,30 @@ class ProcessingSession
     return preview;
   }
 public:
+  static QJsonObject denoiseOnlyRecipe(QJsonObject recipe)
+  {
+    auto layers = recipe["layers"].toArray();
+    for(auto entry = layers.begin(); entry != layers.end(); ++entry)
+    {
+      auto layer = (*entry).toObject();
+      layer.remove("sharpen");
+      layer.remove("strength");
+      *entry = layer;
+    }
+    recipe["layers"] = layers;
+    recipe.remove("sharpenModelId");
+    return recipe;
+  }
+
+  static void subtractPreview(rawlab::image::LinearRawPreview &denoised,
+                              const rawlab::image::LinearRawPreview &original)
+  {
+    if(denoised.width != original.width || denoised.height != original.height)
+      throw std::runtime_error{"Residual preview dimensions do not match"};
+    for(std::size_t i = 0; i < denoised.pixels.size(); ++i)
+      denoised.pixels[i] = original.pixels[i] - denoised.pixels[i];
+  }
+
   static QString sourceFingerprint(const QString &path) { return fingerprint(path); }
   std::shared_ptr<rawlab::raw::RawImage> source(const QString &path)
   {

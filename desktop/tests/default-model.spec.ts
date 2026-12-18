@@ -1,13 +1,14 @@
 import {expect, test} from '@playwright/test';
 
-test('Update installs missing Okeinla before processing and retries failed downloads', async ({page}) => {
-  await page.addInitScript(() => {
-    let installed = false;
+for (const startsInstalled of [false, true])
+test(`Update downloads and retries Okeinla ${startsInstalled ? 'removed after startup' : 'missing at startup'}`, async ({page}) => {
+  await page.addInitScript((startsInstalled) => {
+    let installed = startsInstalled;
     let attempts = 0;
     const calls: string[] = [];
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
     const preview = {version:1,width:100,height:80,png,quality:'high',metadata:{rawWidth:100,rawHeight:80}};
-    Object.assign(window, {isTauri:true, __modelCalls:calls, __TAURI_INTERNALS__:{invoke:async (command:string,args:any) => {
+    Object.assign(window, {isTauri:true, __modelCalls:calls, __removeModel:() => { installed = false; }, __TAURI_INTERNALS__:{invoke:async (command:string,args:any) => {
       if(command === 'external_session' || command === 'supersede_previews') return null;
       if(command === 'processing_models') return {models:{denoise:[
         {id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true},
@@ -37,12 +38,13 @@ test('Update installs missing Okeinla before processing and retries failed downl
       }
       return null;
     }}});
-  });
+  }, startsInstalled);
   await page.goto('/');
   await page.getByRole('button',{name:'Select test.ARW',exact:true}).dblclick();
   const model = page.getByLabel('Denoise model');
   await expect(model).toHaveValue('hf:rawdenoise-okeinla-v1.1');
-  await expect(model.locator('option').first()).toHaveText('Okeinla 1.1 (download on Update or Export)');
+  await expect(model.locator('option').first()).toHaveText(startsInstalled ? 'Okeinla 1.1' : 'Okeinla 1.1 (download on Update or Export)');
+  if (startsInstalled) await page.evaluate(() => (window as any).__removeModel());
   await expect(page.getByLabel('Blend mode')).toHaveValue('original');
   await page.getByRole('button',{name:'Update',exact:true}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__modelCalls)).toEqual(['download']);

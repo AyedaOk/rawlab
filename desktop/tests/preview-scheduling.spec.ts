@@ -277,6 +277,58 @@ test('Normal sharpening starts automatically and keeps the detail tile during st
   await page.evaluate(() => (window as any).__finishOverview());
   await expect(page.locator('.main-photo')).not.toHaveAttribute('src',/#draft-/);
   await expect(page.locator('.detail-tile')).toHaveCount(1);
+
+  await reset();
+  const residual = page.getByRole('button', {name:'Denoise residual', exact:true});
+  const options = page.getByRole('button', {name:'Residual settings', exact:true});
+  await residual.click();
+  await expect(status).toHaveCount(0);
+  await expect(page.locator('.main-photo')).toHaveAttribute('alt', 'Denoise residual for a.ARW');
+  expect(await requests()).toMatchObject([
+    {command:'render_raw_detail',args:{target:'residual',residual:{mode:'luminance',gain:8},highQuality:true}},
+    {command:'render_processed',args:{residual:{mode:'luminance',gain:8},highQuality:true}},
+  ]);
+  await residual.click();
+  await expect(residual).toHaveAttribute('aria-pressed', 'false');
+  await reset();
+  await options.click();
+  await page.getByRole('button',{name:'Chroma',exact:true}).click();
+  await page.getByRole('button',{name:'16×',exact:true}).click();
+  await expect(residual).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await requests()).at(-1)).toMatchObject(
+    {command:'render_processed',args:{residual:{mode:'chroma',gain:16},highQuality:true}},
+  );
+  await expect(status).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(options).toBeFocused();
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await options.click();
+  await page.locator('.breadcrumb span').click();
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await reset();
+  await blend.dispatchEvent('pointerdown',{button:0});
+  await blend.fill('60');
+  await expect(page.locator('.main-photo')).toHaveAttribute('src', /#draft-60$/);
+  const drafts = await requests();
+  for (const draft of drafts) expect(draft).toMatchObject(
+    {command:'process_raw',args:{operation:'recompose',residual:{mode:'chroma',gain:16},highQuality:false}},
+  );
+  await blend.dispatchEvent('pointerup');
+  await expect(status).toHaveCount(0);
+  expect((await requests()).slice(drafts.length)).toMatchObject([
+    {command:'render_raw_detail',args:{target:'residual',residual:{mode:'chroma',gain:16},highQuality:true}},
+    {command:'render_processed',args:{residual:{mode:'chroma',gain:16},highQuality:true}},
+  ]);
+  const finalResidual = await page.locator('.main-photo').getAttribute('src');
+  await blend.dispatchEvent('pointerdown',{button:0});
+  await blend.fill('45');
+  await expect(page.locator('.main-photo')).toHaveAttribute('src', /#draft-45$/);
+  await blend.fill('60');
+  await expect(page.locator('.main-photo')).toHaveAttribute('src', /#draft-60$/);
+  await blend.dispatchEvent('pointerup');
+  await expect(page.locator('.main-photo')).toHaveAttribute('src', finalResidual!);
+  await page.getByRole('button',{name:'Before and after'}).click();
+  await expect(page.locator('.main-photo')).toHaveAttribute('alt', 'a.ARW');
 });
 
 test('wheel zoom uses oriented source dimensions and requests a bounded detail region', async ({page}) => {

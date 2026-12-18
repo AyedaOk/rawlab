@@ -35,11 +35,12 @@ export type RawPreview = {
 };
 export const renderRaw = (path: string, highQuality: boolean, size = 4096, background = false) =>
   invoke<RawPreview>("render_raw_preview", { path, highQuality, size, background });
-export const renderProcessed = (path: string, highQuality: boolean, resultId: string, recipe: unknown, size = 4096) =>
-  invoke<RawPreview>("render_processed", { path, highQuality, resultId, recipe, size });
+export type ResidualSettings = { mode: "luminance" | "chroma" | "rgb"; gain: 2 | 4 | 8 | 16 };
+export const renderProcessed = (path: string, highQuality: boolean, resultId: string, recipe: unknown, size = 4096, residual?: ResidualSettings) =>
+  invoke<RawPreview>("render_processed", { path, highQuality, resultId, recipe, size, residual });
 export type RawDetail = {version:number;x:number;y:number;width:number;height:number;sourceWidth:number;sourceHeight:number;sourceVersion?:string;png:string};
-export const renderRawDetail = (path:string,target:'original'|'processed',resultId:string|undefined,x:number,y:number,width:number,height:number,recipe:unknown,highQuality=true) =>
-  invoke<RawDetail>("render_raw_detail",{path,target,resultId,x,y,width,height,recipe,highQuality});
+export const renderRawDetail = (path:string,target:'original'|'processed'|'residual',resultId:string|undefined,x:number,y:number,width:number,height:number,recipe:unknown,highQuality=true,residual?:ResidualSettings) =>
+  invoke<RawDetail>("render_raw_detail",{path,target,resultId,x,y,width,height,recipe,highQuality,residual});
 export const rawSourceVersion = (path:string) => invoke<string>("raw_source_version",{path});
 const rawExtensions = [
   "arw",
@@ -155,7 +156,7 @@ export const processRaw = (
     outputKind,
     previewSize,
   });
-export const recomposeRaw = (path: string, recipe: unknown, highQuality: boolean, previewSize: number, resultId: string) =>
+export const recomposeRaw = (path: string, recipe: unknown, highQuality: boolean, previewSize: number, resultId: string, residual?: ResidualSettings) =>
   invoke<RawPreview>("process_raw", {
     operation: "recompose",
     path,
@@ -163,6 +164,7 @@ export const recomposeRaw = (path: string, recipe: unknown, highQuality: boolean
     highQuality,
     previewSize,
     resultId,
+    residual,
     output: null,
   });
 export const cancelProcessing = (scope: "models" | "editor" | "external" | null = "models") =>

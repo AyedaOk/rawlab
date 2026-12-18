@@ -120,6 +120,26 @@ int main(int argc, char **argv)
    const QImage detailImage = QImage::fromData(QByteArray::fromBase64(detail["png"].toString().toLatin1()), "PNG");
    if(detailImage.size() != QSize{24, 18} || detail["sourceWidth"].toInt() != 96
       || detail["sourceHeight"].toInt() != 64 || detail["x"].toInt() != 11) return 1;
+   const auto isNeutralResidual = [](const QJsonObject &reply, const QSize &size) {
+     const auto image = QImage::fromData(QByteArray::fromBase64(reply["png"].toString().toLatin1()), "PNG");
+     if(image.size() != size) return false;
+     for(int y = 0; y < image.height(); ++y)
+       for(int x = 0; x < image.width(); ++x)
+         if(image.pixel(x, y) != qRgb(128, 128, 128)) return false;
+     return true;
+   };
+    auto residualRequest = request;
+    residualRequest["residual"] = true;
+    if(!isNeutralResidual(send(residualRequest), {96, 64})) return 1;
+    residualRequest["operation"] = "recompose";
+    residualRequest["residual"] = QJsonObject{{"mode", "luminance"}, {"gain", 16}};
+    if(!isNeutralResidual(send(residualRequest), {96, 64})) return 1;
+    if(!isNeutralResidual(send({{"operation", "detail"}, {"path", input}, {"target", "residual"},
+        {"residual", QJsonObject{{"mode", "chroma"}, {"gain", 2}}},
+        {"resultId", resultId}, {"recipe", recipe}, {"x", 11}, {"y", 7}, {"width", 24}, {"height", 18}}),
+        {24, 18})) return 1;
+    residualRequest["residual"] = QJsonObject{{"mode", "rgb"}, {"gain", 100}};
+    if(send(residualRequest)["error"] != "Invalid residual amplification") return 1;
     const auto staleDetail = send({{"operation", "detail"}, {"path", input}, {"target", "processed"},
       {"resultId", "stale"}, {"recipe", recipe}, {"x", 0}, {"y", 0}, {"width", 8}, {"height", 8}});
    if(staleDetail["error"].toString().isEmpty()) return 1;

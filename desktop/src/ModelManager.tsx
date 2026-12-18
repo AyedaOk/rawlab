@@ -12,7 +12,7 @@ type Settings = ModelCatalog & {
 };
 type CatalogItem = { id: string; name: string; task: string; installed: boolean };
 
-export default function ModelManager({ onChanged }: { onChanged: () => void }) {
+export default function ModelManager({ refreshEditorModels }: { refreshEditorModels: () => void }) {
   const [data, setData] = useState<Settings | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [error, setError] = useState("");
@@ -21,7 +21,7 @@ export default function ModelManager({ onChanged }: { onChanged: () => void }) {
   const [adapter, setAdapter] = useState("rawnind-bayer-v1");
   const refresh = async () => {
     setData(await control<Settings>({ operation: "settings" }));
-    onChanged();
+    refreshEditorModels();
   };
   const run = async (label: string, operation: () => Promise<void>) => {
     setBusy(label);

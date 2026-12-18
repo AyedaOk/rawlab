@@ -29,9 +29,31 @@ static std::uint8_t displayByte(float value)
   return static_cast<std::uint8_t>(std::lround(255.0f * std::clamp(value, 0.0f, 1.0f)));
 }
 
+struct ResidualDisplay
+{
+  enum class Mode { Luminance, Chroma, Rgb };
+  Mode mode = Mode::Rgb;
+  int gain = 8;
+};
+
+static ResidualDisplay residualDisplay(const QJsonValue &value)
+{
+  if(value.isUndefined() || value.isNull() || value == true) return {};
+  const auto options = value.toObject();
+  const auto mode = options["mode"].toString();
+  const int gain = options["gain"].toInt();
+  if(gain != 2 && gain != 4 && gain != 8 && gain != 16)
+    throw std::runtime_error{"Invalid residual amplification"};
+  if(mode == "luminance") return {ResidualDisplay::Mode::Luminance, gain};
+  if(mode == "chroma") return {ResidualDisplay::Mode::Chroma, gain};
+  if(mode == "rgb") return {ResidualDisplay::Mode::Rgb, gain};
+  throw std::runtime_error{"Invalid residual view"};
+}
+
 static QImage linearDisplay(rawlab::image::LinearRawPreview preview,
                             const rawlab::raw::RawMetadata &metadata,
-                            const rawlab::image::OpticsOptions &corrections)
+                            const rawlab::image::OpticsOptions &corrections,
+                            std::optional<ResidualDisplay> residual = std::nullopt)
 {
   const auto linear = corrections.chromaticAberration || corrections.lensCorrection
     ? rawlab::image::applyOpticsCorrections(
@@ -43,7 +65,21 @@ static QImage linearDisplay(rawlab::image::LinearRawPreview preview,
     {
       auto *pixel = display.scanLine(y) + x * 3;
       const std::size_t offset = (static_cast<std::size_t>(y) * linear.width + x) * 3U;
-      for(int channel = 0; channel < 3; ++channel) pixel[channel] = displayByte(linear.pixels[offset + channel]);
+      if(residual)
+      {
+        const auto mode = residual->mode;
+        const float *rgb = linear.pixels.data() + offset;
+        const float luma = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+        for(int channel = 0; channel < 3; ++channel)
+        {
+          const float value = mode == ResidualDisplay::Mode::Luminance ? luma
+            : mode == ResidualDisplay::Mode::Chroma ? rgb[channel] - luma : rgb[channel];
+          pixel[channel] = static_cast<std::uint8_t>(std::lround(
+            255.0f * std::clamp(0.5f + residual->gain * value, 0.0f, 1.0f)));
+        }
+      }
+      else for(int channel = 0; channel < 3; ++channel)
+        pixel[channel] = displayByte(linear.pixels[offset + channel]);
     }
   return display;
 }
@@ -90,7 +126,8 @@ static rawlab::dng::DngPreviews dngPreviews(const rawlab::raw::RawImage &image,
 static QJsonObject render(const rawlab::raw::RawImage &image, int size, const QString &quality,
                             const rawlab::image::OpticsOptions &corrections = {},
                             std::optional<rawlab::image::LinearRawPreview> linearPreview = std::nullopt,
-                            const std::function<void()> &checkCancelled = {})
+                            const std::function<void()> &checkCancelled = {},
+                            std::optional<ResidualDisplay> residual = std::nullopt)
 {
     if(size < 128 || size > 4096 || (quality != "fast" && quality != "high"))
       throw std::runtime_error{"Invalid preview size or quality"};
@@ -103,7 +140,7 @@ static QJsonObject render(const rawlab::raw::RawImage &image, int size, const QS
     if(linearPreview)
     {
       geometry = linearPreview->geometry;
-      display = linearDisplay(std::move(*linearPreview), image.metadata(), corrections);
+      display = linearDisplay(std::move(*linearPreview), image.metadata(), corrections, residual);
       width = display.width(); height = display.height();
     }
     else if(corrected)
@@ -146,6 +183,11 @@ static QJsonObject render(const rawlab::raw::RawImage &image, int size, const QS
 static rawlab::image::OpticsOptions opticsFromRecipe(const QJsonObject &recipe)
 {
   return {recipe["chromaticAberration"].toBool(false), recipe["lensCorrection"].toBool(false)};
+}
+
+static QJsonObject originalRecipe()
+{
+  return {{"layers", QJsonArray{QJsonObject{{"enabled", false}}}}};
 }
 
 static QString processingRecipeKey(QJsonObject recipe)
@@ -360,20 +402,27 @@ int main(int argc, char **argv)
            if(operation == "detail")
            {
              auto recipe = request["recipe"].toObject();
-             if(request["target"].toString("original") == "processed")
+             const auto target = request["target"].toString("original");
+             const auto residual = target == "residual"
+               ? std::optional{residualDisplay(request["residual"])} : std::nullopt;
+             if(target == "processed" || residual)
              {
                const QString resultId = request["resultId"].toString();
                (void)session.processed(path, resultId);
              }
              else recipe["layers"] = QJsonArray{QJsonObject{{"enabled", false}}};
+             if(residual) recipe = ProcessingSession::denoiseOnlyRecipe(recipe);
              const auto corrections = recipe["outputKind"].toString("cfa") == "linear-rgb"
               ? opticsFromRecipe(recipe) : rawlab::image::OpticsOptions{};
              const QRect region{request["x"].toInt(), request["y"].toInt(), request["width"].toInt(), request["height"].toInt()};
-              auto linear = session.detail(path, recipe, region, corrections, checkCancelled,
-                request["quality"].toString("high") == "high"
-                  ? rawlab::image::PreviewQuality::High : rawlab::image::PreviewQuality::Fast);
+             const auto quality = request["quality"].toString("high") == "high"
+               ? rawlab::image::PreviewQuality::High : rawlab::image::PreviewQuality::Fast;
+             auto linear = session.detail(path, recipe, region, corrections, checkCancelled, quality);
+             if(residual)
+               ProcessingSession::subtractPreview(linear,
+                 session.detail(path, originalRecipe(), region, corrections, checkCancelled, quality));
              const auto geometry = linear.geometry;
-             const auto display = linearDisplay(std::move(linear), original->metadata(), {});
+             const auto display = linearDisplay(std::move(linear), original->metadata(), {}, residual);
              checkCancelled();
              QByteArray encoded;
              QBuffer buffer{&encoded};
@@ -404,11 +453,17 @@ int main(int argc, char **argv)
           reply({{"version",1},{"mask",QString::fromLatin1(bytes.toBase64())}}); continue;
         }
          auto processed = original;
+          const auto residualRequest = request["residual"];
+          const auto residual = (residualRequest.isObject() || residualRequest.toBool())
+            && (operation == "processed_preview" || operation == "recompose")
+            ? std::optional{residualDisplay(residualRequest)} : std::nullopt;
+          auto recipe = request["recipe"].toObject();
+          if(residual) recipe = ProcessingSession::denoiseOnlyRecipe(recipe);
           const bool rememberResult = operation == "process";
           if(operation == "processed_preview")
           {
             (void)session.processed(path, request["resultId"].toString());
-            processed = session.process(path, request["recipe"].toObject(),
+            processed = session.process(path, recipe,
               [&](int, int) { checkCancelled(); }, nullptr, false,
               [&](const QString &, int, int) { checkCancelled(); });
           }
@@ -426,7 +481,6 @@ int main(int argc, char **argv)
           }
           if(operation == "process" || operation == "recompose")
             reply({{"progress", 0}, {"total", 0}, {"stage", "Rendering preview"}});
-           const auto recipe = request["recipe"].toObject();
            const auto corrections = recipe["outputKind"].toString("cfa") == "linear-rgb"
               ? opticsFromRecipe(recipe) : rawlab::image::OpticsOptions{};
            QString resultId = request["resultId"].toString();
@@ -434,19 +488,36 @@ int main(int argc, char **argv)
              path, processed, processingRecipeKey(recipe), sourceKey);
            const int previewSize = request["size"].toInt(2048);
            const QString previewQuality = request["quality"].toString("high");
+           if(previewSize < 128 || previewSize > 4096 || (previewQuality != "fast" && previewQuality != "high"))
+             throw std::runtime_error{"Invalid preview size or quality"};
            const auto quality = previewQuality == "high"
              ? rawlab::image::PreviewQuality::High : rawlab::image::PreviewQuality::Fast;
            const bool useComposedPreview = operation == "recompose";
            auto linear = useComposedPreview
              ? std::optional<rawlab::image::LinearRawPreview>{session.preview(
-                  path, recipe, resultId, *processed, previewSize, quality, checkCancelled)}
+                  path, recipe, resultId, residual ? *original : *processed, previewSize, quality, checkCancelled)}
              : std::nullopt;
-            checkCancelled();
-            QJsonObject response = render(*processed, previewSize, previewQuality, corrections, std::move(linear), checkCancelled);
-            if(operation == "process" || operation == "processed_preview")
+            if(residual)
             {
-              auto before = session.preview(path,
-                QJsonObject{{"layers", QJsonArray{QJsonObject{{"enabled", false}}}}},
+              if(!linear) linear = rawlab::image::renderLinearRawPreview(*processed, previewSize, quality);
+              auto before = session.preview(path, originalRecipe(), QStringLiteral("original"),
+                                            *original, previewSize, quality, checkCancelled);
+              if(corrections.chromaticAberration || corrections.lensCorrection)
+                for(auto *preview : {&*linear, &before})
+                {
+                  checkCancelled();
+                  auto corrected = rawlab::image::applyOpticsCorrections(
+                    {preview->width, preview->height, std::move(preview->pixels)}, original->metadata(), corrections);
+                  preview->pixels = std::move(corrected.pixels);
+                }
+              ProcessingSession::subtractPreview(*linear, before);
+            }
+            checkCancelled();
+            QJsonObject response = render(*processed, previewSize, previewQuality, residual ? rawlab::image::OpticsOptions{} : corrections,
+                                          std::move(linear), checkCancelled, residual);
+            if(operation == "process" || (operation == "processed_preview" && !residual))
+            {
+              auto before = session.preview(path, originalRecipe(),
                  QStringLiteral("original"), *original, previewSize, quality, checkCancelled);
               response["before"] = render(*original, previewSize, previewQuality,
                                           corrections, std::move(before), checkCancelled)["png"];

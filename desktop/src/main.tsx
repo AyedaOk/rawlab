@@ -5,6 +5,7 @@ import {
   Aperture,
   ArrowDownToLine,
   ArrowLeft,
+  Blend,
   Check,
   ChevronDown,
   Columns2,
@@ -35,9 +36,7 @@ import {
   renderRawDetail,
   rawSourceVersion,
   type RawPreview,
-  configuredModels,
-  control,
-  type ModelCatalog,
+  type ResidualSettings,
   processRaw,
   recomposeRaw,
   supersedePreviews,
@@ -73,6 +72,7 @@ import {
   type ExternalSession,
 } from "./desktop";
 import ModelManager from "./ModelManager";
+import { defaultDenoiseModel, useModels } from "./useModels";
 import { PersistenceQueue } from "./persistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
@@ -123,7 +123,6 @@ type Photo = {
 function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
   return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
 }
-const defaultDenoiseId = "hf:rawdenoise-okeinla-v1.1";
 const initialLayer = (): Layer => ({
   marks: [],
   points: [],
@@ -176,6 +175,67 @@ function IconButton({
     >
       {children}
     </button>
+  );
+}
+
+function ResidualControls({ active, disabled, settings, toggle, select }: {
+  active: boolean;
+  disabled: boolean;
+  settings: ResidualSettings;
+  toggle: () => void;
+  select: (settings: ResidualSettings) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!panel.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  return (
+    <div className="residual-controls" ref={panel}>
+      <button className={`icon ${active ? "active" : ""}`} aria-label="Denoise residual"
+        title="Denoise residual" aria-pressed={active} disabled={disabled} onClick={toggle}>
+        <Blend size={18} />
+      </button>
+      <button ref={trigger} className="icon residual-options" aria-label="Residual settings"
+        title="Residual settings" aria-expanded={open} aria-controls="residual-settings"
+        disabled={disabled} onClick={() => setOpen(!open)}>
+        <ChevronDown size={14} />
+      </button>
+      {open && !disabled && (
+        <div className="preset-popover residual-popover" id="residual-settings" role="region" aria-label="Denoise residual settings">
+          <strong>Denoise residual</strong>
+          <div className="segmented" role="group" aria-label="Residual view">
+            {([["luminance", "Luminance"], ["chroma", "Chroma"], ["rgb", "RGB"]] as const).map(([mode, label]) => (
+              <button key={mode} className={settings.mode === mode ? "chosen" : ""} aria-pressed={settings.mode === mode}
+                onClick={() => select({ ...settings, mode })}>{label}</button>
+            ))}
+          </div>
+          <strong>Amplification</strong>
+          <div className="segmented" role="group" aria-label="Amplification">
+            {([2, 4, 8, 16] as const).map((gain) => (
+              <button key={gain} className={settings.gain === gain ? "chosen" : ""} aria-pressed={settings.gain === gain}
+                onClick={() => select({ ...settings, gain })}>{gain}×</button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 function App() {
@@ -241,6 +301,9 @@ function App() {
   const wheelFrame = useRef<number | null>(null);
   const wheelPending = useRef<{ delta: number; x: number; y: number } | null>(null);
   const [compare, setCompare] = useState(false);
+  const [showResidual, setShowResidual] = useState(false);
+  const [residualSettings, setResidualSettings] = useState<ResidualSettings>({ mode: "luminance", gain: 8 });
+  const [residualPreview, setResidualPreview] = useState<{ identity: string; key: string; url: string } | null>(null);
   const [split, setSplit] = useState(50);
   const [quality, setQuality] = useState(false);
   const selectionAnchor = useRef<number | null>(null);
@@ -258,7 +321,7 @@ function App() {
   const rawViewRef = useRef(rawView);
   rawViewRef.current = rawView;
   const [detailView, setDetailView] = useState<{
-    key: string; url: string; beforeUrl?: string; x: number; y: number; width: number; height: number;
+    key: string; url: string; beforeUrl?: string; x: number; y: number; width: number; height: number; residualDisplay?: string;
   } | null>(null);
   const [rawBusy, setRawBusy] = useState(false);
   const [rawError, setRawError] = useState("");
@@ -294,12 +357,7 @@ function App() {
   const [batchQueue, setBatchQueue] = useState<BatchStatus | null>(null);
   const [batchRecoveryError, setBatchRecoveryError] = useState("");
   const [progress, setProgress] = useState("");
-  const [catalog, setCatalog] = useState<ModelCatalog>({
-    denoise: [],
-    sharpen: [],
-    provider: "cpu",
-  });
-  const [defaultSharpenModelId, setDefaultSharpenModelId] = useState("");
+  const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isDesktop()) return;
@@ -352,12 +410,7 @@ function App() {
   });
   useEffect(() => {
     if (!isDesktop()) return;
-    configuredModels()
-      .then((models) => {
-        setCatalog(models);
-        setDefaultSharpenModelId(models.sharpen.find((m) => m.available)?.id ?? "");
-      })
-      .catch((error) => setNotice(String(error)));
+    refreshEditorModels();
     let stopped = false;
     let cleanup: (() => void) | undefined;
     import("@tauri-apps/api/event")
@@ -449,6 +502,9 @@ function App() {
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
   );
+  function refreshEditorModels() {
+    void refreshModels().catch((error) => setNotice(String(error)));
+  }
   const [recipeError, setRecipeError] = useState<{ id: number; message: string } | null>(null);
   const [failedPersistenceKey, setFailedPersistenceKey] = useState("");
   if (!persistence.current) persistence.current = new PersistenceQueue((key, error) => {
@@ -879,7 +935,7 @@ function App() {
       ...(Object.keys(depthMaps).length ? { depthMaps } : {}),
       layers: p.layers.map((l) => ({
         ...l,
-        modelId: l.modelId || defaultDenoiseId,
+        modelId: l.modelId || defaultDenoiseModel.id,
       })),
       highlights: p.highlights,
       chromaticAberration: p.chromaticAberration,
@@ -888,13 +944,13 @@ function App() {
       sharpenModelId: p.sharpenModelId ?? defaultSharpenModelId,
     };
   }
-  function canRecomposePreview(processed: NonNullable<Photo["processed"]>) {
+  function canRecomposePreview(processed: NonNullable<Photo["processed"]>, denoiseOnly = false) {
     try {
       const previous = JSON.parse(processed.inferenceKey ?? processed.key) as ReturnType<typeof recipeFor>;
       const next = recipeFor(photo, exportKind);
       return next.layers.every((layer) => !layer.enabled || previous.layers.some((cached) =>
         cached.enabled && cached.modelId === layer.modelId
-        && (layer.sharpen !== "AI" || exportKind === "cfa"
+        && (denoiseOnly || layer.sharpen !== "AI" || exportKind === "cfa"
           || (cached.sharpen === "AI" && previous.outputKind === "linear-rgb"
             && previous.sharpenModelId === next.sharpenModelId))));
     } catch {
@@ -917,7 +973,7 @@ function App() {
   }
   const recipeKey = useMemo(
     () => JSON.stringify(recipeFor(photo, exportKind)),
-    [photo, catalog.denoise, defaultSharpenModelId, exportKind],
+    [photo, defaultSharpenModelId, exportKind],
   );
   useEffect(() => {
     if (!isDesktop() || !photo.rawPath || !loadedRecipes.current.has(photo.id) || loadingRecipes.current.has(photo.id)) return;
@@ -941,22 +997,28 @@ function App() {
       ? photo.processed
       : undefined;
   const rendered = processedCurrent?.high === quality ? processedCurrent : undefined;
-  const previewSource = photo.processed && rawView?.id === photo.id && canRecomposePreview(photo.processed)
+  const residual = showResidual && Boolean(photo.rawPath && photo.processed);
+  const residualDisplay = residual ? `${residualSettings.mode}:${residualSettings.gain}` : undefined;
+  const previewSource = photo.processed && rawView?.id === photo.id && canRecomposePreview(photo.processed, residual)
     && (!rawView.sourceVersion || !photo.processed.sourceVersion || rawView.sourceVersion === photo.processed.sourceVersion)
     ? photo.processed : undefined;
-  const previewKey = `${previewSource?.resultId ?? ""}:${recipeKey}:${quality}:${previewDimension}`;
-  const pendingChanges = photo.rawPath ? !processedCurrent : photo.dirty;
-  // Derive this before effects run so the debounce never flashes a manual Update.
-  const updatingPreview = isDesktop() && !library && !processing && pendingChanges
-    && !!previewSource && failedPreviewKey !== previewKey;
   const correctedGeometry = exportKind === "linear-rgb"
     && (photo.chromaticAberration || photo.lensCorrection);
   const previewIdentity = `${photo.id}:${photo.processed?.resultId ?? ""}:${quality}:${previewDimension}`;
+  const draftIdentity = `${previewIdentity}:${editingMask && correctedGeometry}:${residualDisplay ?? ""}`;
+  const previewKey = `${previewSource?.resultId ?? ""}:${recipeKey}:${quality}:${previewDimension}`;
+  const residualKey = `${draftIdentity}:${recipeKey}`;
+  const activePreviewKey = residual ? residualKey : previewKey;
+  const pendingChanges = residual ? !previewSource || residualPreview?.key !== residualKey
+    : photo.rawPath ? !processedCurrent : photo.dirty;
+  // Derive this before effects run so the debounce never flashes a manual Update.
+  const updatingPreview = isDesktop() && !library && !processing && pendingChanges
+    && !!previewSource && failedPreviewKey !== activePreviewKey;
   const maskGeometryKey = `${previewIdentity}:${recipeKey}`;
-  const draftIdentity = `${previewIdentity}:${editingMask && correctedGeometry}`;
-  const draftUrl = !rendered && previewSource && draftPreview?.identity === draftIdentity
+  const draftUrl = (residual || !rendered) && previewSource && draftPreview?.identity === draftIdentity
     && (adjusting || draftPreview.recipe === recipeKey) ? draftPreview.url : undefined;
-  const displayUrl = draftUrl ?? (editingMask && correctedGeometry
+  const residualUrl = previewSource && residualPreview?.identity === draftIdentity ? residualPreview.url : undefined;
+  const displayUrl = residual ? draftUrl ?? residualUrl ?? originalUrl : draftUrl ?? (editingMask && correctedGeometry
     ? maskGeometryView?.key === maskGeometryKey ? maskGeometryView.url : originalUrl
     : rendered?.url ?? photo.processed?.url ?? originalUrl);
   const beforeUrl = editingMask && correctedGeometry
@@ -975,25 +1037,7 @@ function App() {
     pendingExternalExit.current = undefined;
     setExternalPendingExit(false);
   }
-  async function ensureDenoiseModels(recipes: ReturnType<typeof recipeFor>[], scope: "editor" | "batch") {
-    const cancelled = scope === "batch" ? batchCancelled : preparationCancelled;
-    if (cancelled.current) throw new Error("Cancelled");
-    let models = catalog;
-    for (const id of [defaultDenoiseId, "hf:rawdenoise-okeinla"]) {
-      if (models.denoise.some((model) => model.id === id && model.available)
-          || !recipes.some(({layers}) => layers.some((layer) => layer.enabled && layer.modelId === id))) continue;
-      const name = id === defaultDenoiseId ? "Okeinla 1.1" : "Okeinla";
-      setProgress(`Downloading ${name}…`);
-      await control({ operation: "model_download", id: id.slice(3), scope });
-      if (cancelled.current) throw new Error("Cancelled");
-      models = await configuredModels();
-      setCatalog(models);
-      if (cancelled.current) throw new Error("Cancelled");
-      if (!models.denoise.some((model) => model.id === id && model.available)) {
-        throw new Error(`${name} download did not install a usable model. Retry or install it in Preferences.`);
-      }
-    }
-  }
+  const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
     selectedPhoto: Photo = photo) {
     const photo = selectedPhoto;
@@ -1040,7 +1084,11 @@ function App() {
         if (!await persistence.current?.flushAll()) throw new Error("Could not save changes. Retry save before exporting.");
       }
       editorOperation.current = "editor";
-      await ensureDenoiseModels([recipe], "editor");
+      await ensureDenoiseModels([recipe], {
+        scope: "editor",
+        isCancelled: () => preparationCancelled.current,
+        onDownload: reportModelDownload,
+      });
       editorOperation.current = externalBatch ? "external" : null;
       if (externalBatch) {
         setProgress("Processing Darktable batch…");
@@ -1118,14 +1166,14 @@ function App() {
     const y = Math.max(0, Math.floor(-frameTop / sourceScale - overscan));
     const width = Math.min(sourceWidth - x, Math.ceil(canvasSize.width / sourceScale + overscan * 2), 4096);
     const height = Math.min(sourceHeight - y, Math.ceil(canvasSize.height / sourceScale + overscan * 2), 4096);
-    const target = processed?.resultId ? "processed" as const : "original" as const;
+    const target = residual && processed ? "residual" : processed?.resultId ? "processed" : "original";
     const originalIdentity = `${path}:${rawView.sourceVersion ?? ""}`;
     const identity = processed?.resultId || originalIdentity;
     const detailRecipe = editingMask && correctedGeometry
       ? { ...recipeFor(photo, exportKind), chromaticAberration: false, lensCorrection: false }
       : recipeFor(photo, exportKind);
     const geometryKey = JSON.stringify(detailRecipe);
-    const detailIdentity = `${identity}:${target}:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}`;
+    const detailIdentity = `${identity}:${residualDisplay ?? target}:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}`;
     const detailKey = `${detailIdentity}:${geometryKey}:${x}:${y}:${width}:${height}`;
     const beforeKey = target === "processed"
       ? `${originalIdentity}:original:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}:${x}:${y}:${width}:${height}` : detailKey;
@@ -1139,13 +1187,14 @@ function App() {
     let cancelled = false;
     const current = () => !cancelled && detailRequest.current === token;
     if (adjusting) {
-      if (processed && !rendered) {
+      if (processed && (residual || !rendered)) {
         const generation = dragGeneration.current;
         setDetailView(null);
         // Serialize drafts so a burst of input queues only the latest live recipe.
         draftQueue.current = draftQueue.current.then(async () => {
           if (!current()) return;
-          const draft = await recomposeRaw(path, detailRecipe, false, Math.min(1024, previewDimension), processed.resultId);
+          const draft = await recomposeRaw(path, detailRecipe, false, Math.min(1024, previewDimension), processed.resultId,
+            residual ? residualSettings : undefined);
           if (generation !== dragGeneration.current) return;
           setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
         }).catch(() => { /* The final CFA render handles errors on release. */ });
@@ -1155,10 +1204,11 @@ function App() {
     const refresh = async () => {
       await supersedePreviews();
       if (!current()) return;
-      const load = async (cacheKey: string, requestTarget: "original" | "processed", resultId?: string) => {
+      const load = async (cacheKey: string, requestTarget: typeof target | "original", resultId?: string) => {
         let url = detailCache.current.get(cacheKey);
         if (!url) {
-          const result = await renderRawDetail(path, requestTarget, resultId, x, y, width, height, detailRecipe, quality);
+          const result = await renderRawDetail(path, requestTarget, resultId, x, y, width, height, detailRecipe, quality,
+            requestTarget === "residual" ? residualSettings : undefined);
           if (result.sourceVersion && rawView.sourceVersion && result.sourceVersion !== rawView.sourceVersion)
             throw new Error("Source changed while rendering detail; retry");
           url = `data:image/png;base64,${result.png}`;
@@ -1178,10 +1228,10 @@ function App() {
       };
       // One sequence owns the processing worker: visible detail first, comparison
       // only when requested, then the overview. A new sequence supersedes it.
-      if (pixelZoom && width > 0 && height > 0) {
+      if (pixelZoom && width > 0 && height > 0 && (!residual || processed)) {
         const url = await load(detailKey, target, processed?.resultId);
         if (!current()) return;
-        setDetailView({key, url, beforeUrl: detailCache.current.get(beforeKey), x, y, width, height});
+        setDetailView({key, url, beforeUrl: detailCache.current.get(beforeKey), x, y, width, height, residualDisplay});
         if (compare && target === "processed") {
           const beforeUrl = await load(beforeKey, "original");
           if (!current()) return;
@@ -1189,6 +1239,17 @@ function App() {
         }
       }
       if (!processed) return;
+      if (residual) {
+        if (residualPreview?.key === residualKey) {
+          setDraftPreview(null);
+          return;
+        }
+        const preview = await renderProcessed(path, quality, processed.resultId, detailRecipe, previewDimension, residualSettings);
+        if (!current()) return;
+        setDraftPreview(null);
+        setResidualPreview({ identity: draftIdentity, key: residualKey, url: `data:image/png;base64,${preview.png}` });
+        return;
+      }
       if (editingMask && correctedGeometry && maskGeometryView?.key !== maskGeometryKey) {
         const mask = await renderProcessed(path, quality, processed.resultId, detailRecipe, previewDimension);
         if (!current()) return;
@@ -1227,7 +1288,7 @@ function App() {
     const timer = window.setTimeout(() => {
       void refresh().catch((error) => {
         if (current()) {
-          setFailedPreviewKey(previewKey);
+          setFailedPreviewKey(activePreviewKey);
           setRawError(String(error));
         }
       })
@@ -1241,7 +1302,7 @@ function App() {
        rawView?.sourceHeight, rawView?.sourceVersion, rawView?.high, photo.processed?.resultId,
        photo.processed?.key, photo.processed?.high, quality, previewDimension,
       canvasSize.width, canvasSize.height, pan.x, pan.y, zoom, editingMask,
-       correctedGeometry, recipeKey, exportKind, adjusting]);
+       correctedGeometry, recipeKey, exportKind, adjusting, residualDisplay]);
   function restoreHistory(redo = false) {
     if (closing.current || processing || editLocked) return;
     const h = history.current.get(photo.id);
@@ -1562,7 +1623,11 @@ function App() {
         if (!current || !loadedRecipes.current.has(id)) throw new Error(`Could not restore recipe for ${name}`);
         return recipeFor(current, exportKind);
       });
-      await ensureDenoiseModels(recipes, "batch");
+      await ensureDenoiseModels(recipes, {
+        scope: "batch",
+        isCancelled: () => batchCancelled.current,
+        onDownload: reportModelDownload,
+      });
       prepared = true;
       setProgress("Creating batch queue…");
       const result = await processBatch(
@@ -2130,11 +2195,16 @@ function App() {
                 <div className="tools">
                   <IconButton
                     label="Before and after"
-                    pressed={compare}
-                    onClick={() => setCompare(!compare)}
+                    pressed={compare && !residual}
+                    onClick={() => { setShowResidual(false); setCompare(residual || !compare); }}
                   >
                     <Columns2 size={18} />
                   </IconButton>
+                  {isDesktop() && photo.rawPath && (
+                    <ResidualControls key={photo.id} active={residual} disabled={!photo.processed} settings={residualSettings}
+                      toggle={() => { setShowResidual(!residual); setCompare(false); }}
+                      select={(settings) => { setResidualSettings(settings); setShowResidual(true); setCompare(false); }} />
+                  )}
                   <span className="separator" />
                    <IconButton
                      label="Zoom out"
@@ -2279,6 +2349,7 @@ function App() {
                   }}
                   style={{
                     "--comparison-split": `${split}%`,
+                    backgroundColor: residual ? "#808080" : undefined,
                     width: frameWidth,
                     height: frameHeight,
                   } as React.CSSProperties}
@@ -2290,9 +2361,10 @@ function App() {
                        setImageSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight });
                      }}
                      src={displayUrl}
-                     alt={photo.name}
+                     alt={residual ? `Denoise residual for ${photo.name}` : photo.name}
+                     style={residual && !draftUrl && !residualUrl ? { visibility: "hidden" } : undefined}
                    />
-                   {pixelZoom && detailView && (
+                   {pixelZoom && detailView && detailView.residualDisplay === residualDisplay && (
                      <img
                        className="detail-tile"
                        src={detailView.url}
@@ -2301,7 +2373,7 @@ function App() {
                        style={{left: detailView.x, top: detailView.y, width: detailView.width, height: detailView.height}}
                      />
                    )}
-                  {compare && (
+                  {compare && !residual && (
                     <>
                       <span className="before-tag">Before</span>
                       <span className="after-tag">
@@ -2823,18 +2895,18 @@ function App() {
                   <label className="field-label">Denoise model</label>
                   <select
                     aria-label="Denoise model"
-                    value={active.modelId || (isDesktop() ? defaultDenoiseId : "demo")}
+                    value={active.modelId || (isDesktop() ? defaultDenoiseModel.id : "demo")}
                     onChange={(e) => change({ modelId: e.target.value })}
                   >
                     {isDesktop() ? (
                       <>
-                        <option value={defaultDenoiseId}>
-                          Okeinla 1.1{catalog.denoise.some((m) => m.id === defaultDenoiseId && m.available) ? "" : " (download on Update or Export)"}
+                        <option value={defaultDenoiseModel.id}>
+                          {defaultDenoiseModel.name}{defaultDenoiseAvailable ? "" : " (download on Update or Export)"}
                         </option>
-                        {active.modelId && active.modelId !== defaultDenoiseId && !catalog.denoise.some((m) => m.id === active.modelId) && (
+                        {active.modelId && active.modelId !== defaultDenoiseModel.id && !catalog.denoise.some((m) => m.id === active.modelId) && (
                           <option value={active.modelId}>{active.modelId} (missing)</option>
                         )}
-                        {catalog.denoise.filter((m) => m.id !== defaultDenoiseId).map((m) => (
+                        {catalog.denoise.filter((m) => m.id !== defaultDenoiseModel.id).map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name}
                             {m.available ? "" : " (missing)"}
@@ -3106,18 +3178,7 @@ function App() {
         >
           <section className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
              {isDesktop() ? (
-               <ModelManager
-                 onChanged={() => {
-                   configuredModels()
-                     .then((models) => {
-                       setCatalog(models);
-                        setDefaultSharpenModelId(
-                         models.sharpen.find((m) => m.available)?.id ?? "",
-                       );
-                     })
-                     .catch((error) => setNotice(String(error)));
-                 }}
-               />
+               <ModelManager refreshEditorModels={refreshEditorModels} />
              ) : (
                <>
                  <Aperture size={30} />

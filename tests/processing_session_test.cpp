@@ -183,6 +183,25 @@ int main(int argc,char **argv)
          layered["depthMaps"] = depthMaps;
          layered["layers"] = QJsonArray{global, smart};
          const auto maskedSmart = session.process(path, layered, {}, nullptr, false);
+         if(amount == 50)
+         {
+           layered["outputKind"] = "linear-rgb";
+           layered["sharpenModelId"] = "uninstalled";
+           auto sharpenedGlobal = global;
+           sharpenedGlobal["sharpen"] = "AI";
+           smart["sharpen"] = "Normal";
+           layered["layers"] = QJsonArray{sharpenedGlobal, smart};
+           const auto denoiseOnly = ProcessingSession::denoiseOnlyRecipe(layered);
+           auto actualResidual = session.detail(path, denoiseOnly, tile);
+           const auto originalTile = rawlab::image::renderLinearRawPreviewRegion(*source,
+             tile.x(), tile.y(), tile.width(), tile.height());
+           const auto maskedTile = rawlab::image::renderLinearRawPreviewRegion(*maskedSmart,
+             tile.x(), tile.y(), tile.width(), tile.height());
+           ProcessingSession::subtractPreview(actualResidual, originalTile);
+           for(std::size_t i = 0; i < actualResidual.pixels.size(); ++i)
+             if(std::abs(actualResidual.pixels[i] - (originalTile.pixels[i] - maskedTile.pixels[i])) > 1e-5f)
+               throw std::runtime_error{"Residual detail includes sharpening or lost the inverted mask"};
+         }
          const auto mask = desktopMask(smart, 64, 64, depthMaps);
          for(std::size_t i = 0; i < mask.values().size(); ++i)
          {

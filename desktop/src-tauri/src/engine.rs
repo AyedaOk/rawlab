@@ -445,6 +445,7 @@ pub async fn process_raw(
     operation: Option<String>,
     preview_size: Option<i32>,
     result_id: Option<String>,
+    residual: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let input = PathBuf::from(&path);
     let canonical = input.canonicalize().map_err(|e| e.to_string())?;
@@ -472,7 +473,7 @@ pub async fn process_raw(
     };
     let version = source_version(&canonical)?;
     let size = preview_size.unwrap_or(4096).clamp(256, 4096);
-    let request = serde_json::json!({"operation":operation, "path":canonical.clone(), "recipe":recipe, "size":size, "quality":if high_quality{"high"}else{"fast"}, "output":output, "points":points, "resultId":result_id});
+    let request = serde_json::json!({"operation":operation, "path":canonical.clone(), "recipe":recipe, "size":size, "quality":if high_quality{"high"}else{"fast"}, "output":output, "points":points, "resultId":result_id, "residual":residual});
     let state = engine.inner();
     let generation = state.1.fetch_add(1, Ordering::AcqRel) + 1;
     let current_generation = state.1.clone();
@@ -505,6 +506,7 @@ pub async fn render_processed(
     result_id: String,
     recipe: serde_json::Value,
     size: u32,
+    residual: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let input = PathBuf::from(&path);
     let canonical = input.canonicalize().map_err(|e| e.to_string())?;
@@ -520,7 +522,7 @@ pub async fn render_processed(
       let mut response = engine.request_guarded(&app, serde_json::json!({
           "operation": "processed_preview", "path": canonical.clone(), "size": size.clamp(128, 4096),
           "quality": if high_quality { "high" } else { "fast" }, "resultId": result_id,
-          "recipe": recipe
+          "recipe": recipe, "residual": residual
       }), Some((&current_generation, generation)))?;
        let current = source_version(&canonical)?;
        if current != version { return Err("Source changed while rendering; retry".into()); }
@@ -542,6 +544,7 @@ pub async fn render_raw_detail(
     height: u32,
     recipe: serde_json::Value,
     high_quality: Option<bool>,
+    residual: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16 * 1024 * 1024 {
         return Err("Invalid source preview region".into());
@@ -549,7 +552,7 @@ pub async fn render_raw_detail(
     if x > i32::MAX as u32 || y > i32::MAX as u32 || width > i32::MAX as u32 || height > i32::MAX as u32 {
         return Err("Source preview region is out of range".into());
     }
-    if target != "original" && target != "processed" {
+    if !matches!(target.as_str(), "original" | "processed" | "residual") {
         return Err("Invalid source preview target".into());
     }
     let input = PathBuf::from(&path);
@@ -564,7 +567,7 @@ pub async fn render_raw_detail(
     tauri::async_runtime::spawn_blocking(move || {
       let mut response = engine.request_guarded(&app, serde_json::json!({
         "operation":"detail", "path":canonical.clone(), "target":target, "resultId":result_id,
-        "x":x, "y":y, "width":width, "height":height, "recipe":recipe,
+        "x":x, "y":y, "width":width, "height":height, "recipe":recipe, "residual":residual,
         "quality": if high_quality.unwrap_or(true) { "high" } else { "fast" }
       }), Some((&current_generation, generation)))?;
       let current = source_version(&canonical)?;
