@@ -174,6 +174,12 @@ test('mask editing is contextual and Done preserves changes', async ({page}) => 
   await page.mouse.move(photoBounds.x + photoBounds.width*.5, photoBounds.y + photoBounds.height*.5, {steps:5});
   await page.mouse.up();
   await expect(page.locator('.mask-overlay')).toHaveAttribute('data-mark-count', '1');
+  await page.getByRole('button', {name:'Preferences'}).click();
+  const closeSettings = page.locator('.settings-modal').getByRole('button', {name:'Close'});
+  await closeSettings.focus();
+  await page.keyboard.press('Control+z');
+  await closeSettings.click();
+  await expect(page.locator('.mask-overlay')).toHaveAttribute('data-mark-count', '1');
   await page.keyboard.press('Control+z');
   await expect(page.getByRole('region', {name:'Mask editing'})).toBeVisible();
   await expect(page.locator('.mask-overlay')).toHaveAttribute('data-mark-count', '0');

@@ -1,18 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Aperture,
   ArrowDownToLine,
   ArrowLeft,
   Check,
-  ChevronDown,
-  Eye,
-  EyeOff,
   FolderOpen,
   Grid2X2,
   ImagePlus,
-  Layers,
-  Plus,
   RotateCcw,
   Settings2,
   SlidersHorizontal,
@@ -25,8 +20,6 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  segmentRaw,
-  estimateDepth,
   type DepthMap,
   loadPreset,
   savePreset,
@@ -41,36 +34,19 @@ import { useLibrary } from "./useLibrary";
 import IconButton from "./IconButton";
 import { useViewport } from "./useViewport";
 import { initialLayer, type Layer, type Photo } from "./usePhotoPersistence";
-import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
-import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
-import { type Mark, type DepthRange } from "./mask";
-import DepthRangeControls from "./DepthRangeControls";
+import { Section, Slider } from "./AdjustmentControls";
+import { useRecipeHistory } from "./useRecipeHistory";
+import { useMaskEditor } from "./useMaskEditor";
+import MaskControls from "./MaskControls";
+import MaskFrame from "./MaskFrame";
 
-function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
-  return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
-}
 function App() {
-  const [layerId, setLayerId] = useState(0);
-  const mark = useRef<Mark | null>(null);
-  const maskOverlay = useRef<MaskOverlayHandle>(null);
-  const maskGuides = useRef<MaskGuidesHandle>(null);
-  const maskRect = useRef<DOMRect | null>(null);
-  useEffect(() => {
-    const invalidate = () => { maskRect.current = null; };
-    window.addEventListener("resize", invalidate);
-    window.addEventListener("scroll", invalidate, true);
-    return () => {
-      window.removeEventListener("resize", invalidate);
-      window.removeEventListener("scroll", invalidate, true);
-    };
-  }, []);
   const [quality, setQuality] = useState(false);
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("");
   const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
-  const history = useRef(new Map<number, { undo: ReturnType<typeof recipeEdits>[]; redo: ReturnType<typeof recipeEdits>[] }>());
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
   );
@@ -83,35 +59,18 @@ function App() {
     search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
   } = useLibrary({
     setNotice, defaultSharpenModelId, exportKind, recoverBatch: batch.recover, restorePresets,
-    resetEditor, clearHistory: (id) => history.current.delete(id),
+    resetEditor, clearHistory: (id) => history.clearHistory(id),
   });
   const {
-    closing, externalPendingExit,
-    recipeFor, recipeKey, recipeRevision, markRecipeChanged, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
+    externalPendingExit,
+    recipeFor, recipeKey, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
     schedulePreset, recipeError, setRecipeError, failedPersistenceKey, retrySave,
   } = persistence;
-  const samRequest = useRef(0);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isDesktop()) return;
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
-  useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
-      if (closing.current) return;
-      if (
-        !(event.ctrlKey || event.metaKey) ||
-        event.key.toLowerCase() !== "z" ||
-        (event.target as HTMLElement).closest("input,textarea,select") ||
-        processing
-      )
-        return;
-      event.preventDefault();
-      restoreHistory(event.shiftKey);
-    };
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  });
   useEffect(() => {
     if (!isDesktop()) return;
     refreshEditorModels();
@@ -182,49 +141,24 @@ function App() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
-  const [editingMask, setEditingMask] = useState(false);
-  const [maskTool, setMaskTool] = useState("AI");
-  const [depthDraft, setDepthDraft] = useState<DepthRange>();
-  const [depthError, setDepthError] = useState<{ key: string; message: string } | null>(null);
-  const activeMaskKey = useRef("");
-  activeMaskKey.current = `${currentId}:${layerId}`;
-  useEffect(() => { setDepthDraft(undefined); }, [currentId, layerId, maskTool, editingMask]);
-  const [brushSizes, setBrushSizes] = useState({ Brush: 6, Erase: 6 });
-  const brushKind = maskTool === "Erase" ? "Erase" : "Brush";
-  const brushSize = brushSizes[brushKind];
-  useEffect(() => {
-    const resize = (event: KeyboardEvent) => {
-      if (!editingMask || processing || mark.current || (maskTool !== "Brush" && maskTool !== "Erase")
-        || (event.target as HTMLElement).closest("input,textarea,select")
-        || event.ctrlKey || event.metaKey || event.altKey || !["[", "]"].includes(event.key)) return;
-      event.preventDefault();
-      setBrushSizes((sizes) => ({ ...sizes, [brushKind]: Math.max(.2, Math.min(50,
-        sizes[brushKind] + (event.key === "]" ? 1 : -1))) }));
-    };
-    window.addEventListener("keydown", resize);
-    return () => window.removeEventListener("keydown", resize);
-  }, [editingMask, maskTool, brushKind, processing]);
   const presetPanel = useRef<HTMLDivElement>(null);
   const presetButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const presetDialog = useRef<HTMLDialogElement>(null);
-  const active = photo.layers.find((l) => l.id === layerId) ?? photo.layers[0];
+  const editLocked = externalLock || (isDesktop() && !!photo.rawPath && !recipeLoaded);
+  const history = useRecipeHistory({ photo, setPhotos, library, processing, editLocked, persistence,
+    onRestore: (layers) => masks.onRestore(layers) });
+  const { patchPhoto } = history;
+  const masks = useMaskEditor({ photo, currentId, library, processing, editLocked, persistence,
+    patchPhoto, change, setProcessing, setProgress, setNotice, setRawError: (message) => setRawError(message) });
+  const { active, editingMask, setLayerId, setEditingMask } = masks;
   const {
     preview, resetViewport, canvas, frame, frameStyle, imageRatio, zoom, pixelZoom, spacePan, panning,
     panHandlers, toolbar, images,
   } = useViewport({
     photo, currentId, setPhotos, library, processing, setProgress, recipeFor, recipeKey, exportKind,
-    quality, editingMask, maskRect, mark,
-    handleBrushWheel(event) {
-      if (!event.shiftKey || !editingMask || active.id === 0 || (maskTool !== "Brush" && maskTool !== "Erase")) return false;
-      event.preventDefault();
-      const delta = event.deltaY || event.deltaX;
-      if (!processing && !mark.current && delta)
-        setBrushSizes((sizes) => ({ ...sizes,
-          [brushKind]: Math.max(.2, Math.min(50, sizes[brushKind] - Math.sign(delta))) }));
-      return true;
-    },
+    quality, ...masks.viewport,
   });
   const {
     rawView, rawBusy, rawError, setRawError, refreshRaw, canRecomposePreview,
@@ -235,7 +169,6 @@ function App() {
     exportKind, quality, setProcessing, setProgress, setNotice, reportModelDownload, showSettings, patchPhoto,
   });
   const dialog = useRef<HTMLDialogElement>(null);
-  const nextLayer = useRef(1);
   useEffect(() => {
     if (settings) dialog.current?.showModal();
   }, [settings]);
@@ -243,8 +176,6 @@ function App() {
     if (savingPreset) presetDialog.current?.showModal();
   }, [savingPreset]);
   useEffect(() => {
-    setEditingMask(false);
-    setMaskTool("AI");
     setPresetsOpen(false);
   }, [currentId, library]);
   useEffect(() => {
@@ -285,54 +216,7 @@ function App() {
       document.removeEventListener("keydown", escape);
     };
   }, [filtersOpen]);
-  const editLocked = externalLock || (isDesktop() && !!photo.rawPath && !recipeLoaded);
   const selectedRawCount = selection.filter((id) => photos.find((item) => item.id === id)?.rawPath).length;
-  useEffect(() => {
-    mark.current = null;
-    maskRect.current = null;
-  }, [photo.id, active.id, editingMask]);
-  function restoreHistory(redo = false) {
-    if (closing.current || processing || editLocked) return;
-    const h = history.current.get(photo.id);
-    if (!h) return;
-    const saved = (redo ? h.redo : h.undo).pop();
-    if (!saved) return;
-    (redo ? h.undo : h.redo).push(recipeEdits(photo));
-    markRecipeChanged(photo.id);
-    mark.current = null;
-    setDepthDraft(undefined);
-    maskRect.current = null;
-    maskOverlay.current?.draw(null);
-    maskGuides.current?.move([0, 0], null);
-    maskGuides.current?.hide();
-    setPhotos((items) => items.map((p) => p.id === photo.id
-      ? { ...p, ...saved, dirty: true } : p));
-    if (!saved.layers.some((layer) => layer.id === layerId)) {
-      setLayerId(0);
-      setEditingMask(false);
-    }
-  }
-  function patchPhoto(values: Partial<Photo>) {
-    if (closing.current) return;
-    const changesRecipe = values.layers !== undefined || values.highlights !== undefined
-      || values.chromaticAberration !== undefined || values.lensCorrection !== undefined
-      || values.sharpenModelId !== undefined || values.depthMaps !== undefined || values.preset !== undefined;
-    if (editLocked && changesRecipe) return;
-    if (changesRecipe) markRecipeChanged(photo.id);
-    if (changesRecipe) {
-      let h = history.current.get(photo.id);
-      if (!h) {
-        h = { undo: [], redo: [] };
-        history.current.set(photo.id, h);
-      }
-      h.undo.push(recipeEdits(photo));
-      if (h.undo.length > 20) h.undo.shift();
-      h.redo = [];
-    }
-    setPhotos((ps) =>
-      ps.map((p) => (p.id === photo.id ? { ...p, ...values } : p)),
-    );
-  }
   function change(values: Partial<Layer>) {
     if (editLocked) return;
     const nextLayers = photo.layers.map((l) =>
@@ -374,73 +258,6 @@ function App() {
       .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
     return batch.start(sources, (isCancelled) => restoreBatchRecipes(selectedPhotos, isCancelled));
-  }
-  function maskPoint(x: number, y: number): [number, number] {
-    const r = maskRect.current ?? frame.current!.getBoundingClientRect();
-    return [
-      Math.max(0, Math.min(1, (x - r.left) / r.width)),
-      Math.max(0, Math.min(1, (y - r.top) / r.height)),
-    ];
-  }
-  async function addSamPoint(point: [number, number], foreground: boolean) {
-    if (editLocked) return;
-    if (!photo.rawPath || !isDesktop()) {
-      setNotice("Point masks require a RAW image in the desktop application.");
-      return;
-    }
-    const id = photo.id,
-      layer = active.id,
-      revision = recipeRevision(photo.id),
-      points: [number, number, boolean][] = [
-        ...active.points,
-        [...point, foreground],
-      ];
-    const token = ++samRequest.current;
-    setProcessing(true);
-    setProgress("Generating point mask…");
-    try {
-      const result = await segmentRaw(photo.rawPath, points);
-      if (samRequest.current !== token || recipeRevision(id) !== revision
-        || activeMaskKey.current !== `${id}:${layer}` || closing.current) return;
-      patchPhoto({
-        dirty: true,
-        layers: photo.layers.map(l => l.id === layer ? { ...l, points, aiMask: result.mask, depth: undefined } : l),
-      });
-    } catch (error) {
-      setNotice(String(error));
-      setRawError(String(error));
-    } finally {
-      if (samRequest.current === token) { setProcessing(false); setProgress(""); }
-    }
-  }
-  async function addDepthMask() {
-    if (processing || editLocked || active.depth) return;
-    const key = `${photo.id}:${active.id}`;
-    setDepthError(null);
-    if (!photo.rawPath || !isDesktop()) {
-      setDepthError({ key, message: "Depth masks require a RAW image in the desktop application." });
-      return;
-    }
-    const id = photo.id, layer = active.id, revision = recipeRevision(id);
-    const token = ++samRequest.current;
-    setProcessing(true);
-    setProgress("Estimating depth…");
-    try {
-      const result = await estimateDepth(photo.rawPath);
-      if (token !== samRequest.current || recipeRevision(id) !== revision
-        || activeMaskKey.current !== `${id}:${layer}` || closing.current) return;
-      patchPhoto({
-        depthMaps: { ...photo.depthMaps, [result.key]: { png: result.png, modelId: result.modelId } },
-        layers: photo.layers.map(l => l.id === layer ? { ...l, points: [], aiMask: undefined,
-          depth: { map: result.key, range: [0, 0, 50, 65] } } : l),
-        dirty: true,
-      });
-    } catch (error) {
-      if (token === samRequest.current && activeMaskKey.current === key && !closing.current)
-        setDepthError({ key, message: String(error) });
-    } finally {
-      if (token === samRequest.current) { setProcessing(false); setProgress(""); }
-    }
   }
   return (
     <div className="app">
@@ -680,97 +497,8 @@ function App() {
                 ref={canvas}
                 {...panHandlers}
               >
-                <div
-                  ref={frame}
-                  className={`photo-frame ${pixelZoom ? "pixel-zoom" : ""} ${editingMask && active.id !== 0 && !processing ? spacePan || maskTool === "Depth" ? "mask-pan" : "mask-drawing" : ""}`}
-                  tabIndex={0}
-                  onPointerDown={(e) => {
-                    if (
-                      !editingMask ||
-                      active.id === 0 ||
-                       spacePan ||
-                       maskTool === "Depth" ||
-                      processing ||
-                      e.button !== 0 ||
-                      (e.target as HTMLElement).closest("button")
-                    )
-                      return;
-                    e.stopPropagation();
-                    e.preventDefault();
-                    e.currentTarget.focus();
-                    maskRect.current = frame.current!.getBoundingClientRect();
-                    const p = maskPoint(e.clientX, e.clientY);
-                    if (maskTool === "AI") {
-                      maskRect.current = null;
-                      void addSamPoint(p, !e.shiftKey);
-                      return;
-                    }
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    mark.current = { tool: maskTool, points: [p],
-                      ...((maskTool === "Brush" || maskTool === "Erase") ? { radius: brushSize / 200 } : {}) };
-                    maskOverlay.current?.draw(mark.current);
-                    maskGuides.current?.move(p, mark.current);
-                  }}
-                   onPointerMove={(e) => {
-                     if (editingMask && active.id !== 0 && !spacePan && !processing) {
-                       if ((e.target as HTMLElement).closest("button")) maskGuides.current?.hide();
-                        else maskGuides.current?.hover(e.clientX, e.clientY);
-                     }
-                     if (mark.current) {
-                       e.stopPropagation();
-                       const p = maskPoint(e.clientX, e.clientY);
-                       if (mark.current.tool === "Brush" || mark.current.tool === "Erase")
-                         mark.current.points.push(p);
-                       else mark.current.points = [mark.current.points[0], p];
-                        maskOverlay.current?.draw(mark.current);
-                        maskGuides.current?.move(p, mark.current);
-                    }
-                  }}
-                   onPointerLeave={() => maskGuides.current?.hide()}
-                   onPointerUp={(e) => {
-                    if (mark.current) {
-                      e.stopPropagation();
-                      const p = maskPoint(e.clientX, e.clientY);
-                      if (mark.current.tool === "Brush" || mark.current.tool === "Erase") {
-                        const last = mark.current.points[mark.current.points.length - 1];
-                        if (last[0] !== p[0] || last[1] !== p[1]) mark.current.points.push(p);
-                      } else mark.current.points = [mark.current.points[0], p];
-                      change({ marks: [...active.marks, mark.current] });
-                      mark.current = null;
-                      maskGuides.current?.move(p, null);
-                      maskRect.current = null;
-                      if (e.currentTarget.hasPointerCapture(e.pointerId))
-                        e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                  }}
-                  onPointerCancel={() => {
-                    mark.current = null;
-                    maskGuides.current?.move([0, 0], null);
-                    maskGuides.current?.hide();
-                    maskRect.current = null;
-                    maskOverlay.current?.draw(null);
-                  }}
-                  onLostPointerCapture={() => {
-                    if (!mark.current) return;
-                    mark.current = null;
-                    maskGuides.current?.move([0, 0], null);
-                    maskGuides.current?.hide();
-                    maskRect.current = null;
-                    maskOverlay.current?.draw(null);
-                  }}
-                  style={frameStyle}
-                >
-                  {images}
-                  {editingMask && active.id !== 0 && (
-                    <MaskOverlay key={`${photo.id}:${active.id}`} ref={maskOverlay} {...active}
-                      depthPng={active.depth ? photo.depthMaps?.[active.depth.map]?.png : undefined}
-                      depthRange={active.depth ? depthDraft ?? active.depth.range : undefined} onError={setNotice} />
-                  )}
-                  {editingMask && active.id !== 0 && maskTool !== "Depth" && !spacePan && !processing && (
-                    <MaskGuides key={`guides:${photo.id}:${active.id}`} ref={maskGuides}
-                      tool={maskTool} radius={brushSize / 200} ratio={imageRatio} zoom={zoom} />
-                  )}
-                </div>
+                <MaskFrame {...masks.frame} frame={frame} frameStyle={frameStyle} pixelZoom={pixelZoom}
+                  spacePan={spacePan} imageRatio={imageRatio} zoom={zoom} images={images} />
                 {(processing || rawBusy || rawError) && (
                   <div className="raw-progress" role="status">
                     {processing
@@ -1012,187 +740,7 @@ function App() {
               </div>
               <div className="edit-scroll">
                 <fieldset className="edit-lock" disabled={editLocked}>
-                <Section title="Layers" icon={<Layers size={16} />}>
-                  <div className="layer-list">
-                    {photo.layers.map((layer) => (
-                      <div
-                        key={layer.id}
-                        className={`layer ${active.id === layer.id ? "selected" : ""}`}
-                      >
-                        <button
-                          className="layer-select"
-                          onClick={() => { setLayerId(layer.id); setEditingMask(false); }}
-                        >
-                          <Aperture size={17} />
-                          <span>
-                            {layer.name}
-                            <small>
-                              {layer.id === 0
-                                ? "Entire photograph"
-                                : "Local adjustment"}
-                            </small>
-                          </span>
-                        </button>
-                        <IconButton
-                          label={
-                            layer.enabled
-                              ? `Disable ${layer.name}`
-                              : `Enable ${layer.name}`
-                          }
-                          onClick={() =>
-                            patchPhoto({
-                              layers: photo.layers.map((l) =>
-                                l.id === layer.id
-                                  ? { ...l, enabled: !l.enabled }
-                                  : l,
-                              ),
-                              dirty: true,
-                            })
-                          }
-                        >
-                          {layer.enabled ? (
-                            <Eye size={16} />
-                          ) : (
-                            <EyeOff size={16} />
-                          )}
-                        </IconButton>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="layer-actions">
-                    <button
-                      className="subtle"
-                      onClick={() => {
-                        const id = nextLayer.current++;
-                        patchPhoto({
-                          layers: [
-                            ...photo.layers,
-                            { ...initialLayer(), id, name: `Mask ${id}` },
-                          ],
-                          dirty: true,
-                        });
-                        setLayerId(id);
-                        setEditingMask(true);
-                      }}
-                    >
-                      <Plus size={14} /> Add mask
-                    </button>
-                    <button
-                      className="subtle"
-                      disabled={active.id === 0}
-                      onClick={() => { setEditingMask(true); if (active.depth) setMaskTool("Depth"); }}
-                    >
-                      <Sparkles size={14} /> Edit Mask
-                    </button>
-                    <button
-                      className="icon"
-                      aria-label="Delete selected mask"
-                      title="Delete selected mask"
-                      disabled={active.id === 0}
-                      onClick={() => {
-                        patchPhoto({
-                          layers: photo.layers.filter(
-                            (l) => l.id !== active.id,
-                          ),
-                          dirty: true,
-                        });
-                        setLayerId(0);
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </Section>
-                {editingMask && active.id !== 0 && (
-                  <section
-                    className="mask-edit-panel"
-                    aria-label="Mask editing"
-                  >
-                    <div className="mask-edit-heading">
-                      <strong>Editing {active.name}</strong>
-                      <button
-                        className="subtle"
-                        onClick={() => setEditingMask(false)}
-                      >
-                        <Check size={14} /> Done
-                      </button>
-                    </div>
-                    <div
-                      className="mask-tools segmented"
-                      role="group"
-                      aria-label="Mask tools"
-                    >
-                      {["AI", "Depth", "Brush", "Erase", "Gradient", "Ellipse"].map(
-                        (tool) => (
-                          <button
-                            className={maskTool === tool ? "chosen" : ""}
-                            aria-pressed={maskTool === tool}
-                            key={tool}
-                            disabled={processing}
-                            onClick={() => {
-                              setMaskTool(tool);
-                              if (tool === "Depth") { void addDepthMask(); return; }
-                              setNotice(
-                                "Draw on the image. Hold Space to pan; Shift-click adds a negative point.",
-                              );
-                            }}
-                          >
-                            {tool === "AI" ? "Point" : tool}
-                          </button>
-                        ),
-                      )}
-                    </div>
-                    {(maskTool === "Brush" || maskTool === "Erase") && <label className="brush-size">
-                      <span>Size <output>{brushSize.toFixed(1)}%</output></span>
-                      <input type="range" aria-label="Brush size" min="0.2" max="50" step="0.2"
-                        value={brushSize} onChange={(event) => setBrushSizes((sizes) => ({ ...sizes, [brushKind]: +event.target.value }))} />
-                    </label>}
-                    {maskTool === "Depth" ? active.depth ? <DepthRangeControls
-                      key={`${photo.id}:${active.id}`} value={depthDraft ?? active.depth.range}
-                      preview={setDepthDraft} disabled={processing}
-                      commit={range => {
-                        if (active.depth && range.some((v, i) => v !== active.depth!.range[i]))
-                          change({ depth: { ...active.depth, range } });
-                      }} /> : !processing && <button className="subtle" onClick={() => void addDepthMask()}>Create depth mask</button> : <>{!active.depth && <Slider
-                      label="Feather"
-                      adjusting={setAdjusting}
-                      value={active.feather}
-                      change={(feather) => change({ feather })}
-                    />}
-                    <Slider
-                      label="Blur"
-                      adjusting={setAdjusting}
-                      value={active.blur}
-                      change={(blur) => change({ blur })}
-                    /></>}
-                    {maskTool === "Depth" && depthError?.key === `${photo.id}:${active.id}` && (
-                      <div className="field-error dismissible-error" role="alert" aria-label="Depth mask error">
-                        <span>{depthError.message}</span>
-                        <IconButton label="Dismiss depth error" onClick={() => setDepthError(null)}><X size={14} /></IconButton>
-                      </div>
-                    )}
-                    <button type="button" role="switch" aria-checked={active.inverted}
-                      className={`quality-toggle ${active.inverted ? "on" : ""}`}
-                      onClick={() => change({ inverted: !active.inverted })}>
-                      <span className="quality-track"><span /></span><span>Invert mask</span>
-                    </button>
-                    <button type="button" role="switch" aria-checked={active.showMask}
-                      className={`quality-toggle ${active.showMask ? "on" : ""}`}
-                      onClick={() => change({ showMask: !active.showMask })}>
-                      <span className="quality-track"><span /></span><span>Show mask</span>
-                    </button>
-                    <div className="mask-history" role="group" aria-label="Mask history">
-                      <button className="subtle" disabled={processing || !history.current.get(photo.id)?.undo.length}
-                        onClick={() => restoreHistory()}>Undo</button>
-                      <button className="subtle" disabled={processing || !history.current.get(photo.id)?.redo.length}
-                        onClick={() => restoreHistory(true)}>Redo</button>
-                      <button className="subtle" disabled={processing || (!active.marks.length && !active.points.length && !active.aiMask && !active.depth)}
-                        onClick={() => { samRequest.current++; setDepthDraft(undefined); change({ marks: [], points: [], aiMask: undefined, depth: undefined }); }}>
-                        Clear mask
-                      </button>
-                    </div>
-                  </section>
-                )}
+                <MaskControls {...masks.controls} history={history} setAdjusting={setAdjusting} />
                 <Section title="Denoise" icon={<SlidersHorizontal size={16} />}>
                   <label className="field-label">Denoise model</label>
                   <select
@@ -1484,66 +1032,6 @@ function App() {
         </div>
       )}
     </div>
-  );
-}
-function Section({
-  title,
-  icon,
-  children,
-}: {
-  title: string;
-  icon: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <details className="section" open>
-      <summary>
-        {icon}
-        <span>{title}</span>
-        <ChevronDown size={14} />
-      </summary>
-      <div className="section-content">{children}</div>
-    </details>
-  );
-}
-function Slider({
-  label,
-  value,
-  change,
-  adjusting,
-  disabled = false,
-}: {
-  label: string;
-  value: number;
-  change: (value: number) => void;
-  adjusting: (active: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <label className={`slider-field ${disabled ? "disabled" : ""}`}>
-      <span>
-        {label}
-        <output>{Math.round(value)}%</output>
-      </span>
-      <input
-        type="range"
-        aria-label={label}
-        min="0"
-        max="100"
-        value={value}
-        disabled={disabled}
-        onPointerDown={(event) => { if (event.button === 0) adjusting(true); }}
-        onLostPointerCapture={() => adjusting(false)}
-        onBlur={() => adjusting(false)}
-        onKeyDown={(event) => {
-          if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))
-            adjusting(true);
-          else if (event.key === "Escape") adjusting(false);
-        }}
-        onKeyUp={() => adjusting(false)}
-        onChange={(e) => change(+e.target.value)}
-      />
-    </label>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
