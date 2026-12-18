@@ -29,7 +29,6 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  chooseNativePreviews,
   renderRaw,
   renderProcessed,
   renderRawDetail,
@@ -46,22 +45,17 @@ import {
   segmentRaw,
   estimateDepth,
   type DepthMap,
-  listLibrary,
-  addLibraryPaths,
-  removeLibraryPaths,
-  listPresets,
   loadPreset,
   savePreset,
   deletePreset,
-  getExternalSession,
   runExternalBatch,
-  type ExternalSession,
 } from "./desktop";
 import ModelManager from "./ModelManager";
 import { defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
 import BatchDialog from "./BatchDialog";
-import { initialLayer, usePhotoPersistence, type Layer, type Photo } from "./usePhotoPersistence";
+import { useLibrary } from "./useLibrary";
+import { initialLayer, type Layer, type Photo } from "./usePhotoPersistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
 import { type Mark, type DepthRange } from "./mask";
@@ -70,21 +64,6 @@ import DepthRangeControls from "./DepthRangeControls";
 function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
   return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
 }
-const demo: Photo = {
-  id: 0,
-  name: "Alpine lake · demo illustration",
-  url: "/demo.svg",
-  identity: "demo",
-  layers: [initialLayer()],
-  rating: 0,
-  dirty: false,
-  highlights: true,
-  chromaticAberration: false,
-  lensCorrection: false,
-  preset: "",
-  kind: "demo",
-};
-
 function IconButton({
   label,
   children,
@@ -170,14 +149,6 @@ function ResidualControls({ active, disabled, settings, toggle, select }: {
   );
 }
 function App() {
-  const importing = useRef(false);
-  const [photos, setPhotos] = useState<Photo[]>(() => isDesktop() ? [] : [demo]);
-  const [currentId, setCurrentId] = useState(0);
-  const [selection, setSelection] = useState<number[]>([]);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: number } | null>(null);
-  const [library, setLibrary] = useState(true);
-  const libraryRef = useRef(library);
-  libraryRef.current = library;
   const [layerId, setLayerId] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [pixelZoom, setPixelZoom] = useState(false);
@@ -236,7 +207,6 @@ function App() {
   const [residualPreview, setResidualPreview] = useState<{ identity: string; key: string; url: string } | null>(null);
   const [split, setSplit] = useState(50);
   const [quality, setQuality] = useState(false);
-  const selectionAnchor = useRef<number | null>(null);
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
   const [rawRefresh, setRawRefresh] = useState(0);
   const [rawView, setRawView] = useState<{
@@ -262,6 +232,29 @@ function App() {
   const sliderRelease = useRef(false);
   const draftQueue = useRef(Promise.resolve());
   const dragGeneration = useRef(0);
+  const [progress, setProgress] = useState("");
+  const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
+  const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
+  const history = useRef(new Map<number, { undo: ReturnType<typeof recipeEdits>[]; redo: ReturnType<typeof recipeEdits>[] }>());
+  const [notice, setNotice] = useState(
+    "Ready · Import pictures or a folder to begin",
+  );
+
+  const batch = useBatchExport({ ensureDenoiseModels, setNotice, setProgress, reportModelDownload, processing });
+  const {
+    photos, setPhotos, photo, currentId, library, setLibrary, externalSession, persistence,
+    selection, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
+    filesInput, folderInput, importFiles, choosePictures, visiblePhotos, filtersActive,
+    search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
+  } = useLibrary({
+    setNotice, defaultSharpenModelId, exportKind, recoverBatch: batch.recover, restorePresets,
+    resetEditor, clearHistory: (id) => history.current.delete(id),
+  });
+  const {
+    closing, externalPendingExit, pendingExternalExit, finishSavedExternal,
+    recipeFor, recipeKey, recipeRevision, markRecipeChanged, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
+    schedulePreset, flushBeforeExport, recipeError, setRecipeError, failedPersistenceKey, retrySave,
+  } = persistence;
   useEffect(() => {
     if (!adjusting) return;
     setDraftPreview(null);
@@ -281,18 +274,11 @@ function App() {
   const preparationCancelled = useRef(false);
   const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
   const samRequest = useRef(0);
-  const [progress, setProgress] = useState("");
-  const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
-  const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isDesktop()) return;
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
-  const [externalSession, setExternalSession] = useState<ExternalSession | null>(null);
-  const photosRef = useRef(photos);
-  photosRef.current = photos;
-  const history = useRef(new Map<number, { undo: ReturnType<typeof recipeEdits>[]; redo: ReturnType<typeof recipeEdits>[] }>());
   const rawPreviewCache = useRef(new Map<string, RawPreview>());
   const processedPreviewCache = useRef(new Map<string, RawPreview>());
   const detailCache = useRef(new Map<string, string>());
@@ -339,70 +325,22 @@ function App() {
       cleanup?.();
     };
   }, []);
-  useEffect(() => {
-    if (!isDesktop()) return;
-    let cancelled = false;
-    void Promise.all([getExternalSession(), listLibrary(), listPresets()])
-      .then(async ([external, libraryResult, presetResult]) => {
-        if (cancelled) return;
-        setExternalSession(external);
-        if (!external) void batch.recover();
-        const persisted = (external?.sources ?? libraryResult.paths).filter((path) => /\.(arw|cr2|cr3|dng|nef|nrw|orf|rw2|pef|raf|srw|raw)$/i.test(path));
-        const restored: Photo[] = [];
-        for (const path of persisted) {
-          const id = nextPhoto.current++;
-          const name = path.split(/[\\/]/).pop() || path;
-            restored.push({ id, name, identity: path, rawPath: path, url: "/raw-placeholder.svg", layers: [initialLayer()], rating: 0, labels: [], dirty: false, highlights: true, chromaticAberration: false, lensCorrection: false, preset: "", kind: "raw" });
-        }
-        if (restored.length) {
-           setPhotos((photos) => [...photos.filter((photo) => photo.kind !== "demo"), ...restored]);
-            setSelection(external ? restored.map((photo) => photo.id) : []);
-            if (external) {
-              setCurrentId(restored[0].id);
-              setLibrary(false);
-              setNotice(external.mode === "batch" ? "Darktable batch · adjust the first photo, then export" : "Darktable external edit");
-            }
-           for (const photo of restored) {
-             void restoreMetadata(photo, () => cancelled);
-             if (external?.recipeSource && photo === restored[0]) {
-               await restoreExternalRecipe(photo, external.recipeSource, () => cancelled);
-             } else await restorePhotoRecipe(photo, () => cancelled);
-          }
-        }
-        if (!cancelled) {
-          const names = presetResult.names;
-          const shared: typeof presets = [];
-          for (const name of names) {
-            try {
-              const loaded = await loadPreset(name);
-              const recipe = loaded.recipe;
-              if (recipe && Array.isArray(recipe.layers)) shared.push({ name, layers: recipe.layers.map((layer) => ({ ...initialLayer(), ...(layer as Partial<Layer>) })), highlights: recipe.highlights !== false, sharpenModelId: recipe.sharpenModelId, depthMaps: recipe.depthMaps });
-            } catch {
-              // Keep the remaining presets available if one legacy entry is invalid.
-            }
-          }
-          setPresets(shared);
-        }
-      })
-      .catch((error) => setNotice(`Could not restore desktop library: ${String(error)}`));
-    return () => { cancelled = true; };
-  }, []);
-  const [notice, setNotice] = useState(
-    "Ready · Import pictures or a folder to begin",
-  );
-
-  const batch = useBatchExport({ ensureDenoiseModels, setNotice, setProgress, reportModelDownload, processing });
+  async function restorePresets(names: string[]) {
+    const shared: typeof presets = [];
+    for (const name of names) {
+      try {
+        const loaded = await loadPreset(name);
+        const recipe = loaded.recipe;
+        if (recipe && Array.isArray(recipe.layers)) shared.push({ name, layers: recipe.layers.map((layer) => ({ ...initialLayer(), ...(layer as Partial<Layer>) })), highlights: recipe.highlights !== false, sharpenModelId: recipe.sharpenModelId, depthMaps: recipe.depthMaps });
+      } catch {
+        // Keep the remaining presets available if one legacy entry is invalid.
+      }
+    }
+    setPresets(shared);
+  }
   function refreshEditorModels() {
     void refreshModels().catch((error) => setNotice(String(error)));
   }
-  const photo = photos.find((p) => p.id === currentId) ?? photos[0] ?? demo;
-  const {
-    closing, externalPendingExit, pendingExternalExit, finishSavedExternal,
-    recipeFor, recipeKey, recipeRevision, markRecipeChanged, markMetadataChanged,
-    recipeLoaded, metadataLoaded, restorePhotoRecipe, restoreExternalRecipe, restoreBatchRecipes, restoreMetadata,
-    scheduleMetadata, schedulePreset, flushPreviousPhoto, flushBeforeRemoval, flushBeforeExport, forgetPhoto,
-    recipeError, setRecipeError, failedPersistenceKey, retrySave,
-  } = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession });
   // Lock processing controls while a Darktable export runs or its failed save awaits retry,
   // so the exported DNG and the persisted recipe cannot diverge.
   const externalLock = !!externalSession && (processing || externalPendingExit);
@@ -450,10 +388,6 @@ function App() {
       }
   }, [presets]);
   const [presetName, setPresetName] = useState("");
-  const [search, setSearch] = useState("");
-  const [minimumRating, setMinimumRating] = useState(0);
-  const [labelFilter, setLabelFilter] = useState("");
-  const [fileType, setFileType] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -484,8 +418,6 @@ function App() {
   const filterPanel = useRef<HTMLDivElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const presetDialog = useRef<HTMLDialogElement>(null);
-  const filesInput = useRef<HTMLInputElement>(null);
-  const folderInput = useRef<HTMLInputElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
@@ -616,17 +548,11 @@ function App() {
     if (wheelFrame.current !== null) cancelAnimationFrame(wheelFrame.current);
   }, []);
   const dialog = useRef<HTMLDialogElement>(null);
-  const urls = useRef<string[]>([]);
-  const nextPhoto = useRef(1);
   const nextLayer = useRef(1);
   const dragging = useRef(false);
   const dividerRect = useRef<DOMRect | null>(null);
   const dividerValue = useRef(50);
   const dividerFrame = useRef<number | null>(null);
-  useEffect(() => {
-    folderInput.current?.setAttribute("webkitdirectory", "");
-    return () => urls.current.forEach((url) => URL.revokeObjectURL(url));
-  }, []);
   useEffect(() => {
     if (settings) dialog.current?.showModal();
   }, [settings]);
@@ -1100,19 +1026,11 @@ function App() {
   }
   function patchPhoto(values: Partial<Photo>) {
     if (closing.current) return;
-    if (isDesktop() && photo.rawPath && !metadataLoaded(photo.id)
-        && (values.rating !== undefined || values.labels !== undefined)) {
-      void restoreMetadata(photo);
-      setNotice("Reloading ratings and labels. Try the change again after they load.");
-      return;
-    }
     const changesRecipe = values.layers !== undefined || values.highlights !== undefined
       || values.chromaticAberration !== undefined || values.lensCorrection !== undefined
       || values.sharpenModelId !== undefined || values.depthMaps !== undefined || values.preset !== undefined;
     if (editLocked && changesRecipe) return;
     if (changesRecipe) markRecipeChanged(photo.id);
-    if (values.rating !== undefined || values.labels !== undefined)
-      markMetadataChanged(photo.id);
     if (changesRecipe) {
       let h = history.current.get(photo.id);
       if (!h) {
@@ -1157,141 +1075,15 @@ function App() {
       return;
     }
   }
-  function openPhoto(id: number) {
-    const selected = photos.find((item) => item.id === id) ?? photos[0];
-    if (!selected) return;
-    if (photo.rawPath && photo.id !== selected.id) {
-      flushPreviousPhoto(photo.rawPath);
-    }
+  function resetEditor() {
     setPan({ x: 0, y: 0 });
     panStart.current = null;
     setPanning(false);
-    setCurrentId(selected.id);
     setLayerId(0);
     setZoom(1);
     setPixelZoom(false);
     setSplit(50);
-    setLibrary(false);
     setFiltersOpen(false);
-    if (selected.rawPath && isDesktop()) void restorePhotoRecipe(selected);
-  }
-  function importFiles(files: FileList | File[]) {
-    const existing = new Set(photos.map((p) => p.identity));
-    const imported: Photo[] = [];
-    let skipped = 0;
-    for (const file of Array.from(files)) {
-      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-        skipped++;
-        continue;
-      }
-      const identity = `${file.webkitRelativePath || file.name}:${file.size}:${file.lastModified}`;
-      if (existing.has(identity)) continue;
-      existing.add(identity);
-      const url = URL.createObjectURL(file);
-      urls.current.push(url);
-      imported.push({
-        id: nextPhoto.current++,
-        name: file.webkitRelativePath || file.name,
-        url,
-        identity,
-        layers: [initialLayer()],
-        rating: 0,
-        dirty: false,
-        highlights: true,
-        chromaticAberration: false,
-        lensCorrection: false,
-        preset: "",
-        kind: file.type.split("/")[1],
-      });
-    }
-    if (imported.length) {
-      setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...imported]);
-      setSelection(imported.map((p) => p.id));
-    }
-    setNotice(
-      `Imported ${imported.length} preview${imported.length === 1 ? "" : "s"}${skipped ? ` · ${skipped} unsupported files skipped (RAW decoding comes later)` : ""}. Images stay on this device.`,
-    );
-  }
-  async function choosePictures(folder: boolean) {
-    if (!isDesktop()) {
-      (folder ? folderInput : filesInput).current?.click();
-      return;
-    }
-    if (importing.current) return;
-    importing.current = true;
-    try {
-      const result = await chooseNativePreviews(folder);
-      if (result) {
-        importFiles(result.files);
-        const existing = new Set(photos.map((p) => p.identity));
-        const rawPhotos: Photo[] = result.raws
-          .filter((raw) => !existing.has(raw.identity))
-          .map((raw) => ({
-            id: nextPhoto.current++,
-            name: raw.name,
-            identity: raw.identity,
-            rawPath: raw.path,
-            url: "/raw-placeholder.svg",
-            layers: [initialLayer()],
-            rating: 0,
-            dirty: false,
-            highlights: true,
-            chromaticAberration: false,
-            lensCorrection: false,
-            preset: "",
-            kind: "raw",
-          }));
-         if (rawPhotos.length) {
-           setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...rawPhotos]);
-           setSelection(rawPhotos.map((p) => p.id));
-           void addLibraryPaths(rawPhotos.map((p) => p.rawPath!)).catch((error) => setNotice(`Could not save library: ${String(error)}`));
-           for (const raw of rawPhotos) void restoreMetadata(raw);
-         }
-        let failures = 0;
-         for (const [index, raw] of rawPhotos.entries()) {
-          if (!libraryRef.current) break;
-          setNotice(
-            `Reading RAW thumbnail ${index + 1} of ${rawPhotos.length} · ${raw.name}`,
-          );
-          try {
-            const preview = await renderRaw(raw.rawPath!, false, 400, true);
-            setPhotos((ps) =>
-              ps.map((p) =>
-                p.id === raw.id
-                  ? {
-                      ...p,
-                      url: `data:image/png;base64,${preview.png}`,
-                      metadata: preview.metadata,
-                      previewWidth: preview.width,
-                      previewHeight: preview.height,
-                    }
-                  : p,
-              ),
-            );
-          } catch (error) {
-            failures++;
-            setPhotos((ps) =>
-              ps.map((p) =>
-                p.id === raw.id ? { ...p, error: String(error) } : p,
-              ),
-            );
-            setNotice(`Could not read ${raw.name}: ${String(error)}`);
-          }
-        }
-        if (rawPhotos.length && !failures)
-          setNotice(
-            `Imported ${rawPhotos.length} RAW photographs. Open one in Edit to view its full preview.`,
-          );
-        if (result.skipped)
-          setNotice(
-            `Imported previews · ${result.skipped} unsupported, unreadable or oversized entries skipped.`,
-          );
-      }
-    } catch (error) {
-      setNotice(`Could not open previews: ${String(error)}`);
-    } finally {
-      importing.current = false;
-    }
   }
   function exportSelectedBatch() {
     const selectedPhotos = selection
@@ -1299,111 +1091,6 @@ function App() {
       .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
     return batch.start(sources, (isCancelled) => restoreBatchRecipes(selectedPhotos, isCancelled));
-  }
-  function pick(id: number, event: React.MouseEvent) {
-    const additive = event.ctrlKey || event.metaKey;
-    const range = event.shiftKey;
-    const orderedIds = visiblePhotos.map((item) => item.id);
-    const anchor = selectionAnchor.current;
-    if (range && anchor !== null && orderedIds.includes(anchor)) {
-      const start = orderedIds.indexOf(anchor);
-      const end = orderedIds.indexOf(id);
-      const rangeIds = orderedIds.slice(Math.min(start, end), Math.max(start, end) + 1);
-      setSelection((ids) => additive ? [...new Set([...ids, ...rangeIds])] : rangeIds);
-      return;
-    }
-    selectionAnchor.current = id;
-    setSelection((ids) => {
-      return additive
-        ? ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]
-        : [id];
-    });
-  }
-  async function removePhotos(ids: number[]) {
-    if (closing.current || !ids.length) return;
-    const targets = photosRef.current.filter((item) => ids.includes(item.id));
-    if (!targets.length) return;
-    const removed = new Set(targets.map((item) => item.id));
-    const paths = targets
-      .map((item) => item.rawPath)
-      .filter((path): path is string => Boolean(path));
-    for (const path of paths) {
-      if (!await flushBeforeRemoval(path)) {
-        setContextMenu(null);
-        setNotice("Could not remove photos. Retry save before removing them.");
-        return;
-      }
-    }
-    if (isDesktop() && paths.length) {
-      try {
-        await removeLibraryPaths(paths);
-      } catch (error) {
-        setNotice(`Could not remove from library: ${String(error)}`);
-        return;
-      }
-    }
-    for (const item of targets) {
-      if (item.url.startsWith("blob:")) {
-        URL.revokeObjectURL(item.url);
-        urls.current = urls.current.filter((entry) => entry !== item.url);
-      }
-      history.current.delete(item.id);
-      forgetPhoto(item);
-    }
-    const remaining = photosRef.current.filter((item) => !removed.has(item.id));
-    setPhotos(remaining);
-    setSelection((current) => current.filter((id) => !removed.has(id)));
-    setContextMenu(null);
-    if (removed.has(currentId) || !remaining.length) {
-      setCurrentId(remaining[0]?.id ?? demo.id);
-      setLibrary(true);
-    }
-    setNotice(`Removed ${removed.size} photograph${removed.size === 1 ? "" : "s"} from the library. Files stay on disk.`);
-  }
-  useEffect(() => {
-    if (!library || !selection.length) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Delete" && event.key !== "Backspace") return;
-      const target = event.target as HTMLElement;
-      if (target.closest("input,textarea,select") || target.isContentEditable) return;
-      event.preventDefault();
-      void removePhotos(selection);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [library, selection, currentId]);
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = () => setContextMenu(null);
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setContextMenu(null);
-    };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("keydown", escape);
-    return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("keydown", escape);
-    };
-  }, [contextMenu]);
-  async function applySelectedMetadata(values: Partial<Pick<Photo, "rating" | "labels">>) {
-    if (closing.current) return;
-    const ids = new Set(selection);
-    if (isDesktop()) {
-      for (const item of photosRef.current.filter(item => ids.has(item.id) && item.rawPath)) {
-        if (!metadataLoaded(item.id)) await restoreMetadata(item);
-        if (!metadataLoaded(item.id)) return;
-      }
-    }
-    if (closing.current) return;
-    const updates = photosRef.current
-      .filter((item) => ids.has(item.id))
-      .map((item) => ({ ...item, ...values }));
-    for (const next of updates) {
-      markMetadataChanged(next.id);
-      scheduleMetadata(next, 0);
-    }
-    const byId = new Map(updates.map((item) => [item.id, item]));
-    setPhotos((items) => items.map((item) => byId.get(item.id) ?? item));
   }
   function applyDividerVisual(value: number) {
     const clamped = Math.max(2, Math.min(98, value));
@@ -1491,14 +1178,6 @@ function App() {
       if (token === samRequest.current) { setProcessing(false); setProgress(""); }
     }
   }
-  const filtersActive = !!search.trim() || minimumRating > 0 || !!fileType || !!labelFilter;
-  const visiblePhotos = photos.filter(
-    (p) =>
-      p.name.toLowerCase().includes(search.trim().toLowerCase()) &&
-      p.rating >= minimumRating &&
-      (!labelFilter || (p.labels ?? []).includes(labelFilter)) &&
-      (!fileType || p.kind === fileType),
-  );
   return (
     <div className="app">
       <input
@@ -1678,14 +1357,7 @@ function App() {
                     aria-pressed={selection.includes(p.id)}
                      onClick={(e) => pick(p.id, e)}
                     onDoubleClick={() => openPhoto(p.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      if (!selection.includes(p.id)) {
-                        selectionAnchor.current = p.id;
-                        setSelection([p.id]);
-                      }
-                      setContextMenu({ x: e.clientX, y: e.clientY, id: p.id });
-                    }}
+                    onContextMenu={(e) => showContextMenu(p.id, e)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -2098,7 +1770,7 @@ function App() {
                         key={i}
                         aria-label={`Rate ${i + 1} stars`}
                         onClick={() =>
-                          patchPhoto({
+                          applyPhotoMetadata({
                             rating: i + 1 === photo.rating ? 0 : i + 1,
                           })
                         }
@@ -2120,7 +1792,7 @@ function App() {
                           className={`color-label color-label-${label} ${active ? "active" : ""}`}
                           aria-label={`${active ? "Remove" : "Add"} ${label} color label`}
                           aria-pressed={active}
-                          onClick={() => patchPhoto({ labels: active ? (photo.labels ?? []).filter((item) => item !== label) : [...(photo.labels ?? []), label] })}
+                          onClick={() => applyPhotoMetadata({ labels: active ? (photo.labels ?? []).filter((item) => item !== label) : [...(photo.labels ?? []), label] })}
                         />
                       );
                     })}

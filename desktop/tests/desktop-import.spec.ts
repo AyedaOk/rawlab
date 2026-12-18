@@ -2,13 +2,12 @@ import { test, expect } from '@playwright/test';
 
 test('desktop import uses native bridge and handles cancellation and read failures', async ({ page }) => {
   await page.addInitScript(() => {
-    let selections = 0;
+    (window as any).__selections = 0;
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
       invoke: async (command: string, args: Record<string, any>) => {
         if (command === 'external_session' || command === 'supersede_previews') return null;
         if (command === 'plugin:dialog|open') {
-          selections++;
-          return selections === 1 ? null : ['/photos/native.png', '/photos/unreadable.png'];
+          return ++(window as any).__selections === 1 ? null : ['/photos/native.png', '/photos/unreadable.png'];
         }
         if (command === 'plugin:fs|stat') return {size: 64, mtime: null};
         if (command === 'plugin:fs|read_file') {
@@ -22,6 +21,7 @@ test('desktop import uses native bridge and handles cancellation and read failur
   });
   await page.goto('/');
   await page.getByRole('button', {name: 'Import Pictures', exact:true}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__selections)).toBe(1);
   await expect(page.locator('.photo-card')).toHaveCount(0);
   await expect(page.getByRole('button', {name: 'Edit', exact:true})).toBeDisabled();
   await page.getByRole('button', {name: 'Import Pictures', exact:true}).click();

@@ -365,7 +365,7 @@ export function usePhotoPersistence({
     recipeLoaded: loadedRecipes.current.has(photo.id),
     metadataLoaded: (id: number) => loadedMetadata.current.has(id),
     restorePhotoRecipe, restoreExternalRecipe, restoreBatchRecipes, restoreMetadata,
-    scheduleMetadata, schedulePreset, flushPreviousPhoto, flushBeforeRemoval, flushBeforeExport, forgetPhoto,
+    schedulePreset, flushPreviousPhoto, flushBeforeRemoval, flushBeforeExport, forgetPhoto,
     recipeError, setRecipeError, failedPersistenceKey, retrySave,
   };
 }

@@ -1,0 +1,348 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  addLibraryPaths, chooseNativePreviews, getExternalSession, isDesktop, listLibrary,
+  listPresets, removeLibraryPaths, renderRaw, type ExternalSession,
+} from "./desktop";
+import { initialLayer, usePhotoPersistence, type Photo } from "./usePhotoPersistence";
+
+const demo: Photo = {
+  id: 0,
+  name: "Alpine lake · demo illustration",
+  url: "/demo.svg",
+  identity: "demo",
+  layers: [initialLayer()],
+  rating: 0,
+  dirty: false,
+  highlights: true,
+  chromaticAberration: false,
+  lensCorrection: false,
+  preset: "",
+  kind: "demo",
+};
+
+export function useLibrary({
+  setNotice, defaultSharpenModelId, exportKind, recoverBatch, restorePresets, resetEditor, clearHistory,
+}: {
+  setNotice: (message: string) => void;
+  defaultSharpenModelId: string;
+  exportKind: "cfa" | "linear-rgb";
+  recoverBatch: () => void;
+  restorePresets: (names: string[]) => Promise<void>;
+  resetEditor: () => void;
+  clearHistory: (id: number) => void;
+}) {
+  const importing = useRef(false);
+  const [photos, setPhotos] = useState<Photo[]>(() => isDesktop() ? [] : [demo]);
+  const [currentId, setCurrentId] = useState(0);
+  const [selection, setSelection] = useState<number[]>([]);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [library, setLibrary] = useState(true);
+  const libraryRef = useRef(library);
+  libraryRef.current = library;
+  const selectionAnchor = useRef<number | null>(null);
+  const [externalSession, setExternalSession] = useState<ExternalSession | null>(null);
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+  const [search, setSearch] = useState("");
+  const [minimumRating, setMinimumRating] = useState(0);
+  const [labelFilter, setLabelFilter] = useState("");
+  const [fileType, setFileType] = useState("");
+  const filesInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const urls = useRef<string[]>([]);
+  const nextPhoto = useRef(1);
+  useEffect(() => {
+    folderInput.current?.setAttribute("webkitdirectory", "");
+    return () => urls.current.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+  const photo = photos.find((p) => p.id === currentId) ?? photos[0] ?? demo;
+  const persistence = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession });
+  const {
+    closing, markMetadataChanged, metadataLoaded, restorePhotoRecipe, restoreExternalRecipe,
+    restoreMetadata, flushPreviousPhoto, flushBeforeRemoval, forgetPhoto,
+  } = persistence;
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let cancelled = false;
+    void Promise.all([getExternalSession(), listLibrary(), listPresets()])
+      .then(async ([external, libraryResult, presetResult]) => {
+        if (cancelled) return;
+        setExternalSession(external);
+        if (!external) recoverBatch();
+        const persisted = (external?.sources ?? libraryResult.paths).filter((path) => /\.(arw|cr2|cr3|dng|nef|nrw|orf|rw2|pef|raf|srw|raw)$/i.test(path));
+        const restored: Photo[] = [];
+        for (const path of persisted) {
+          const id = nextPhoto.current++;
+          const name = path.split(/[\\/]/).pop() || path;
+          restored.push({ id, name, identity: path, rawPath: path, url: "/raw-placeholder.svg", layers: [initialLayer()], rating: 0, labels: [], dirty: false, highlights: true, chromaticAberration: false, lensCorrection: false, preset: "", kind: "raw" });
+        }
+        if (restored.length) {
+          setPhotos((photos) => [...photos.filter((photo) => photo.kind !== "demo"), ...restored]);
+          setSelection(external ? restored.map((photo) => photo.id) : []);
+          if (external) {
+            setCurrentId(restored[0].id);
+            setLibrary(false);
+            setNotice(external.mode === "batch" ? "Darktable batch · adjust the first photo, then export" : "Darktable external edit");
+          }
+          for (const photo of restored) {
+            void restoreMetadata(photo, () => cancelled);
+            if (external?.recipeSource && photo === restored[0]) {
+              await restoreExternalRecipe(photo, external.recipeSource, () => cancelled);
+            } else await restorePhotoRecipe(photo, () => cancelled);
+          }
+        }
+        if (!cancelled) await restorePresets(presetResult.names);
+      })
+      .catch((error) => setNotice(`Could not restore desktop library: ${String(error)}`));
+    return () => { cancelled = true; };
+  }, []);
+
+  const filtersActive = !!search.trim() || minimumRating > 0 || !!fileType || !!labelFilter;
+  const visiblePhotos = photos.filter(
+    (p) =>
+      p.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+      p.rating >= minimumRating &&
+      (!labelFilter || (p.labels ?? []).includes(labelFilter)) &&
+      (!fileType || p.kind === fileType),
+  );
+  function openPhoto(id: number) {
+    const selected = photos.find((item) => item.id === id) ?? photos[0];
+    if (!selected) return;
+    if (photo.rawPath && photo.id !== selected.id) {
+      flushPreviousPhoto(photo.rawPath);
+    }
+    resetEditor();
+    setCurrentId(selected.id);
+    setLibrary(false);
+    if (selected.rawPath && isDesktop()) void restorePhotoRecipe(selected);
+  }
+  function importFiles(files: FileList | File[]) {
+    const existing = new Set(photos.map((p) => p.identity));
+    const imported: Photo[] = [];
+    let skipped = 0;
+    for (const file of Array.from(files)) {
+      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        skipped++;
+        continue;
+      }
+      const identity = `${file.webkitRelativePath || file.name}:${file.size}:${file.lastModified}`;
+      if (existing.has(identity)) continue;
+      existing.add(identity);
+      const url = URL.createObjectURL(file);
+      urls.current.push(url);
+      imported.push({
+        id: nextPhoto.current++,
+        name: file.webkitRelativePath || file.name,
+        url,
+        identity,
+        layers: [initialLayer()],
+        rating: 0,
+        dirty: false,
+        highlights: true,
+        chromaticAberration: false,
+        lensCorrection: false,
+        preset: "",
+        kind: file.type.split("/")[1],
+      });
+    }
+    if (imported.length) {
+      setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...imported]);
+      setSelection(imported.map((p) => p.id));
+    }
+    setNotice(
+      `Imported ${imported.length} preview${imported.length === 1 ? "" : "s"}${skipped ? ` · ${skipped} unsupported files skipped (RAW decoding comes later)` : ""}. Images stay on this device.`,
+    );
+  }
+  async function choosePictures(folder: boolean) {
+    if (!isDesktop()) {
+      (folder ? folderInput : filesInput).current?.click();
+      return;
+    }
+    if (importing.current) return;
+    importing.current = true;
+    try {
+      const result = await chooseNativePreviews(folder);
+      if (result) {
+        importFiles(result.files);
+        const existing = new Set(photos.map((p) => p.identity));
+        const rawPhotos: Photo[] = result.raws
+          .filter((raw) => !existing.has(raw.identity))
+          .map((raw) => ({
+            id: nextPhoto.current++,
+            name: raw.name,
+            identity: raw.identity,
+            rawPath: raw.path,
+            url: "/raw-placeholder.svg",
+            layers: [initialLayer()],
+            rating: 0,
+            dirty: false,
+            highlights: true,
+            chromaticAberration: false,
+            lensCorrection: false,
+            preset: "",
+            kind: "raw",
+          }));
+        if (rawPhotos.length) {
+          setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...rawPhotos]);
+          setSelection(rawPhotos.map((p) => p.id));
+          void addLibraryPaths(rawPhotos.map((p) => p.rawPath!)).catch((error) => setNotice(`Could not save library: ${String(error)}`));
+          for (const raw of rawPhotos) void restoreMetadata(raw);
+        }
+        let failures = 0;
+        for (const [index, raw] of rawPhotos.entries()) {
+          if (!libraryRef.current) break;
+          setNotice(
+            `Reading RAW thumbnail ${index + 1} of ${rawPhotos.length} · ${raw.name}`,
+          );
+          try {
+            const preview = await renderRaw(raw.rawPath!, false, 400, true);
+            setPhotos((ps) =>
+              ps.map((p) =>
+                p.id === raw.id
+                  ? {
+                      ...p,
+                      url: `data:image/png;base64,${preview.png}`,
+                      metadata: preview.metadata,
+                      previewWidth: preview.width,
+                      previewHeight: preview.height,
+                    }
+                  : p,
+              ),
+            );
+          } catch (error) {
+            failures++;
+            setPhotos((ps) =>
+              ps.map((p) =>
+                p.id === raw.id ? { ...p, error: String(error) } : p,
+              ),
+            );
+            setNotice(`Could not read ${raw.name}: ${String(error)}`);
+          }
+        }
+        if (rawPhotos.length && !failures)
+          setNotice(
+            `Imported ${rawPhotos.length} RAW photographs. Open one in Edit to view its full preview.`,
+          );
+        if (result.skipped)
+          setNotice(
+            `Imported previews · ${result.skipped} unsupported, unreadable or oversized entries skipped.`,
+          );
+      }
+    } catch (error) {
+      setNotice(`Could not open previews: ${String(error)}`);
+    } finally {
+      importing.current = false;
+    }
+  }
+  function showContextMenu(id: number, event: React.MouseEvent) {
+    event.preventDefault();
+    if (!selection.includes(id)) {
+      selectionAnchor.current = id;
+      setSelection([id]);
+    }
+    setContextMenu({ x: event.clientX, y: event.clientY, id });
+  }
+  function pick(id: number, event: React.MouseEvent) {
+    const additive = event.ctrlKey || event.metaKey;
+    const range = event.shiftKey;
+    const orderedIds = visiblePhotos.map((item) => item.id);
+    const anchor = selectionAnchor.current;
+    if (range && anchor !== null && orderedIds.includes(anchor)) {
+      const start = orderedIds.indexOf(anchor);
+      const end = orderedIds.indexOf(id);
+      const rangeIds = orderedIds.slice(Math.min(start, end), Math.max(start, end) + 1);
+      setSelection((ids) => additive ? [...new Set([...ids, ...rangeIds])] : rangeIds);
+      return;
+    }
+    selectionAnchor.current = id;
+    setSelection((ids) => {
+      return additive
+        ? ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]
+        : [id];
+    });
+  }
+  async function removePhotos(ids: number[]) {
+    if (closing.current || !ids.length) return;
+    const targets = photosRef.current.filter((item) => ids.includes(item.id));
+    if (!targets.length) return;
+    const removed = new Set(targets.map((item) => item.id));
+    const paths = targets
+      .map((item) => item.rawPath)
+      .filter((path): path is string => Boolean(path));
+    for (const path of paths) {
+      if (!await flushBeforeRemoval(path)) {
+        setContextMenu(null);
+        setNotice("Could not remove photos. Retry save before removing them.");
+        return;
+      }
+    }
+    if (isDesktop() && paths.length) {
+      try {
+        await removeLibraryPaths(paths);
+      } catch (error) {
+        setNotice(`Could not remove from library: ${String(error)}`);
+        return;
+      }
+    }
+    for (const item of targets) {
+      if (item.url.startsWith("blob:")) {
+        URL.revokeObjectURL(item.url);
+        urls.current = urls.current.filter((entry) => entry !== item.url);
+      }
+      clearHistory(item.id);
+      forgetPhoto(item);
+    }
+    const remaining = photosRef.current.filter((item) => !removed.has(item.id));
+    setPhotos(remaining);
+    setSelection((current) => current.filter((id) => !removed.has(id)));
+    setContextMenu(null);
+    if (removed.has(currentId) || !remaining.length) {
+      setCurrentId(remaining[0]?.id ?? demo.id);
+      setLibrary(true);
+    }
+    setNotice(`Removed ${removed.size} photograph${removed.size === 1 ? "" : "s"} from the library. Files stay on disk.`);
+  }
+  useEffect(() => {
+    if (!library || !selection.length) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      const target = event.target as HTMLElement;
+      if (target.closest("input,textarea,select") || target.isContentEditable) return;
+      event.preventDefault();
+      void removePhotos(selection);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [library, selection, currentId]);
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismiss = () => setContextMenu(null);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [contextMenu]);
+  function applyPhotoMetadata(values: Partial<Pick<Photo, "rating" | "labels">>) {
+    if (closing.current) return;
+    if (isDesktop() && photo.rawPath && !metadataLoaded(photo.id)) {
+      void restoreMetadata(photo);
+      setNotice("Reloading ratings and labels. Try the change again after they load.");
+      return;
+    }
+    markMetadataChanged(photo.id);
+    setPhotos((items) => items.map((item) => item.id === photo.id ? { ...item, ...values } : item));
+  }
+
+  return {
+    photos, setPhotos, photo, currentId, library, setLibrary, externalSession, persistence,
+    selection, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
+    filesInput, folderInput, importFiles, choosePictures, visiblePhotos, filtersActive,
+    search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
+  };
+}
