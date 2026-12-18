@@ -29,15 +29,9 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  renderRaw,
-  renderProcessed,
   renderRawDetail,
-  rawSourceVersion,
-  type RawPreview,
   type ResidualSettings,
   processRaw,
-  recomposeRaw,
-  supersedePreviews,
   exportDestination,
   exportLinearDestination,
   cancelProcessing,
@@ -55,6 +49,7 @@ import { defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
 import BatchDialog from "./BatchDialog";
 import { useLibrary } from "./useLibrary";
+import { useOverviewPreview } from "./useOverviewPreview";
 import { initialLayer, type Layer, type Photo } from "./usePhotoPersistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
@@ -204,34 +199,13 @@ function App() {
   const [compare, setCompare] = useState(false);
   const [showResidual, setShowResidual] = useState(false);
   const [residualSettings, setResidualSettings] = useState<ResidualSettings>({ mode: "luminance", gain: 8 });
-  const [residualPreview, setResidualPreview] = useState<{ identity: string; key: string; url: string } | null>(null);
   const [split, setSplit] = useState(50);
   const [quality, setQuality] = useState(false);
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
-  const [rawRefresh, setRawRefresh] = useState(0);
-  const [rawView, setRawView] = useState<{
-    id: number;
-    high: boolean;
-    url: string;
-    sourceWidth: number;
-    sourceHeight: number;
-    sourceVersion?: string;
-  } | null>(null);
-  const [maskGeometryView, setMaskGeometryView] = useState<{ key: string; url: string; before?: string } | null>(null);
-  const rawViewRef = useRef(rawView);
-  rawViewRef.current = rawView;
   const [detailView, setDetailView] = useState<{
     key: string; url: string; beforeUrl?: string; x: number; y: number; width: number; height: number; residualDisplay?: string;
   } | null>(null);
-  const [rawBusy, setRawBusy] = useState(false);
-  const [rawError, setRawError] = useState("");
-  const [failedPreviewKey, setFailedPreviewKey] = useState("");
-  const [draftPreview, setDraftPreview] = useState<{ identity: string; recipe: string; url: string } | null>(null);
-  const [adjusting, setAdjusting] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const sliderRelease = useRef(false);
-  const draftQueue = useRef(Promise.resolve());
-  const dragGeneration = useRef(0);
   const [progress, setProgress] = useState("");
   const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
@@ -255,21 +229,6 @@ function App() {
     recipeFor, recipeKey, recipeRevision, markRecipeChanged, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
     schedulePreset, flushBeforeExport, recipeError, setRecipeError, failedPersistenceKey, retrySave,
   } = persistence;
-  useEffect(() => {
-    if (!adjusting) return;
-    setDraftPreview(null);
-    if (isDesktop() && !library && !processing) draftQueue.current = supersedePreviews().then(() => {}, () => {});
-    const finish = () => setAdjusting(false);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
-    window.addEventListener("blur", finish);
-    return () => {
-      ++dragGeneration.current;
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
-      window.removeEventListener("blur", finish);
-    };
-  }, [adjusting, library, processing, currentId]);
   const processingRequest = useRef(false);
   const preparationCancelled = useRef(false);
   const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
@@ -279,10 +238,7 @@ function App() {
     if (!isDesktop()) return;
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
-  const rawPreviewCache = useRef(new Map<string, RawPreview>());
-  const processedPreviewCache = useRef(new Map<string, RawPreview>());
   const detailCache = useRef(new Map<string, string>());
-  const detailRequest = useRef(0);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (closing.current) return;
@@ -422,6 +378,17 @@ function App() {
   const canvas = useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 600 });
   const [imageSize, setImageSize] = useState({ width: 1600, height: 1060 });
+  const {
+    rawView, rawBusy, rawError, setRawError, refreshRaw, previewDimension, canRecomposePreview,
+    processedCurrent, rendered, pendingChanges, updatingPreview, residual, residualDisplay,
+    draftUrl, residualUrl, displayUrl, beforeUrl, setAdjusting,
+  } = useOverviewPreview({
+    photo, currentId, setPhotos, library, processing, setProgress, recipeFor, recipeKey, exportKind,
+    quality, editingMask, showResidual, residualSettings, canvasSize, pixelZoom, compare, pan, zoom,
+    clearDetail: () => setDetailView(null), prepareDetail,
+  });
+  const rawViewRef = useRef(rawView);
+  rawViewRef.current = rawView;
   const sourceSize = rawView?.id === currentId
     ? { width: rawView.sourceWidth, height: rawView.sourceHeight } : imageSize;
   const imageRatio = sourceSize.width / sourceSize.height;
@@ -620,125 +587,6 @@ function App() {
     mark.current = null;
     maskRect.current = null;
   }, [photo.id, active.id, editingMask]);
-  const previewDimension = Math.max(128, Math.min(4096, Math.ceil(
-    Math.max(canvasSize.width, canvasSize.height) * Math.min(window.devicePixelRatio || 1, 2))));
-  function retainPreview(cache: Map<string, RawPreview>, key: string, value: RawPreview, limit: number) {
-    cache.delete(key);
-    cache.set(key, value);
-    while (cache.size > limit) cache.delete(cache.keys().next().value!);
-  }
-  useEffect(() => {
-    if (library || !photo.rawPath) {
-      setRawBusy(false);
-      setRawError("");
-      return;
-    }
-    let obsolete = false;
-    const id = photo.id;
-    const requestedSize = previewDimension;
-    const cacheKey = `${photo.rawPath}:${quality ? "high" : "fast"}:${requestedSize}:${rawRefresh}`;
-    setRawBusy(true);
-    setRawError("");
-    const cached = rawPreviewCache.current.get(cacheKey);
-    const timer = window.setTimeout(() => {
-      const request = cached
-        ? rawSourceVersion(photo.rawPath!)
-            .then((version) => version && cached.sourceVersion === version
-              ? cached : renderRaw(photo.rawPath!, quality, requestedSize))
-        : renderRaw(photo.rawPath!, quality, requestedSize);
-      void request.then((result) => {
-        if (obsolete) return;
-        if (result !== cached) retainPreview(rawPreviewCache.current, cacheKey, result, 8);
-        setRawView({
-          id,
-          high: quality,
-          url: `data:image/png;base64,${result.png}`,
-          sourceWidth: result.sourceWidth ?? result.metadata.rawWidth ?? result.width,
-          sourceHeight: result.sourceHeight ?? result.metadata.rawHeight ?? result.height,
-          sourceVersion: result.sourceVersion,
-        });
-        setPhotos((ps) =>
-          ps.map((p) =>
-            p.id === id
-               ? { ...p, metadata: result.metadata, previewWidth: result.width, previewHeight: result.height,
-                   processed: p.processed?.sourceVersion && result.sourceVersion
-                     && p.processed.sourceVersion !== result.sourceVersion ? undefined : p.processed,
-                   dirty: p.processed?.sourceVersion && result.sourceVersion
-                     && p.processed.sourceVersion !== result.sourceVersion ? true : p.dirty,
-                   error: undefined }
-              : p,
-          ),
-        );
-        setRawBusy(false);
-      })
-      .catch((error) => {
-        if (!obsolete) {
-          setRawError(String(error));
-          setRawBusy(false);
-        }
-      });
-    }, 40);
-    return () => {
-      obsolete = true;
-      window.clearTimeout(timer);
-    };
-  }, [library, photo.id, photo.rawPath, quality, rawRefresh, canvasSize.width, canvasSize.height]);
-  const originalUrl =
-    photo.rawPath && rawView?.id === photo.id && rawView.high === quality
-      ? rawView.url
-      : photo.url;
-  function canRecomposePreview(processed: NonNullable<Photo["processed"]>, denoiseOnly = false) {
-    try {
-      const previous = JSON.parse(processed.inferenceKey ?? processed.key) as ReturnType<typeof recipeFor>;
-      const next = recipeFor(photo, exportKind);
-      return next.layers.every((layer) => !layer.enabled || previous.layers.some((cached) =>
-        cached.enabled && cached.modelId === layer.modelId
-        && (denoiseOnly || layer.sharpen !== "AI" || exportKind === "cfa"
-          || (cached.sharpen === "AI" && previous.outputKind === "linear-rgb"
-            && previous.sharpenModelId === next.sharpenModelId))));
-    } catch {
-      return false;
-    }
-  }
-  const processedCurrent =
-    photo.processed?.key === recipeKey
-      && (!rawView?.sourceVersion || !photo.processed.sourceVersion
-        || rawView.sourceVersion === photo.processed.sourceVersion)
-      ? photo.processed
-      : undefined;
-  const rendered = processedCurrent?.high === quality ? processedCurrent : undefined;
-  const residual = showResidual && Boolean(photo.rawPath && photo.processed);
-  const residualDisplay = residual ? `${residualSettings.mode}:${residualSettings.gain}` : undefined;
-  const previewSource = photo.processed && rawView?.id === photo.id && canRecomposePreview(photo.processed, residual)
-    && (!rawView.sourceVersion || !photo.processed.sourceVersion || rawView.sourceVersion === photo.processed.sourceVersion)
-    ? photo.processed : undefined;
-  const correctedGeometry = exportKind === "linear-rgb"
-    && (photo.chromaticAberration || photo.lensCorrection);
-  const previewIdentity = `${photo.id}:${photo.processed?.resultId ?? ""}:${quality}:${previewDimension}`;
-  const draftIdentity = `${previewIdentity}:${editingMask && correctedGeometry}:${residualDisplay ?? ""}`;
-  const previewKey = `${previewSource?.resultId ?? ""}:${recipeKey}:${quality}:${previewDimension}`;
-  const residualKey = `${draftIdentity}:${recipeKey}`;
-  const activePreviewKey = residual ? residualKey : previewKey;
-  const pendingChanges = residual ? !previewSource || residualPreview?.key !== residualKey
-    : photo.rawPath ? !processedCurrent : photo.dirty;
-  // Derive this before effects run so the debounce never flashes a manual Update.
-  const updatingPreview = isDesktop() && !library && !processing && pendingChanges
-    && !!previewSource && failedPreviewKey !== activePreviewKey;
-  const maskGeometryKey = `${previewIdentity}:${recipeKey}`;
-  const draftUrl = (residual || !rendered) && previewSource && draftPreview?.identity === draftIdentity
-    && (adjusting || draftPreview.recipe === recipeKey) ? draftPreview.url : undefined;
-  const residualUrl = previewSource && residualPreview?.identity === draftIdentity ? residualPreview.url : undefined;
-  const displayUrl = residual ? draftUrl ?? residualUrl ?? originalUrl : draftUrl ?? (editingMask && correctedGeometry
-    ? maskGeometryView?.key === maskGeometryKey ? maskGeometryView.url : originalUrl
-    : rendered?.url ?? photo.processed?.url ?? originalUrl);
-  const beforeUrl = editingMask && correctedGeometry
-    ? (maskGeometryView?.key === maskGeometryKey ? maskGeometryView.before : undefined) ?? originalUrl
-    : rendered?.before ?? photo.processed?.before ?? originalUrl;
-  useEffect(() => {
-    const image = new Image();
-    image.src = beforeUrl;
-    void image.decode().catch(() => {});
-  }, [beforeUrl]);
   async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
     selectedPhoto: Photo = photo) {
     const photo = selectedPhoto;
@@ -845,17 +693,8 @@ function App() {
       setProgress("");
     }
   }
-  useEffect(() => {
-    if (!pixelZoom || rawView?.id !== photo.id) setDetailView(null);
-    if (!editingMask || !correctedGeometry) setMaskGeometryView(null);
-    if (!isDesktop()) return;
-    if (library || !photo.rawPath || rawView?.id !== photo.id || processing) {
-      void supersedePreviews().catch(() => {});
-      if (!processing) setProgress("");
-      return;
-    }
-    const path = photo.rawPath;
-    const processed = previewSource;
+  function prepareDetail(path: string, processed: Photo["processed"], detailRecipe: ReturnType<typeof recipeFor>) {
+    if (!rawView) throw new Error("Missing RAW preview");
     const sourceWidth = rawView.sourceWidth;
     const sourceHeight = rawView.sourceHeight;
     const sourceScale = Math.max(zoom, 0.0001);
@@ -869,9 +708,6 @@ function App() {
     const target = residual && processed ? "residual" : processed?.resultId ? "processed" : "original";
     const originalIdentity = `${path}:${rawView.sourceVersion ?? ""}`;
     const identity = processed?.resultId || originalIdentity;
-    const detailRecipe = editingMask && correctedGeometry
-      ? { ...recipeFor(photo, exportKind), chromaticAberration: false, lensCorrection: false }
-      : recipeFor(photo, exportKind);
     const geometryKey = JSON.stringify(detailRecipe);
     const detailIdentity = `${identity}:${residualDisplay ?? target}:${quality}:${detailRecipe.outputKind}:${detailRecipe.chromaticAberration}:${detailRecipe.lensCorrection}`;
     const detailKey = `${detailIdentity}:${geometryKey}:${x}:${y}:${width}:${height}`;
@@ -880,30 +716,7 @@ function App() {
     const key = `${detailKey}:${beforeKey}`;
     if (pixelZoom) setDetailView((current) => current?.key.startsWith(`${detailIdentity}:`)
       ? current : null);
-    const token = ++detailRequest.current;
-    const released = sliderRelease.current && !adjusting;
-    sliderRelease.current = adjusting;
-    setFailedPreviewKey("");
-    let cancelled = false;
-    const current = () => !cancelled && detailRequest.current === token;
-    if (adjusting) {
-      if (processed && (residual || !rendered)) {
-        const generation = dragGeneration.current;
-        setDetailView(null);
-        // Serialize drafts so a burst of input queues only the latest live recipe.
-        draftQueue.current = draftQueue.current.then(async () => {
-          if (!current()) return;
-          const draft = await recomposeRaw(path, detailRecipe, false, Math.min(1024, previewDimension), processed.resultId,
-            residual ? residualSettings : undefined);
-          if (generation !== dragGeneration.current) return;
-          setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
-        }).catch(() => { /* The final CFA render handles errors on release. */ });
-      }
-      return () => { cancelled = true; };
-    }
-    const refresh = async () => {
-      await supersedePreviews();
-      if (!current()) return;
+    return async (current: () => boolean) => {
       const load = async (cacheKey: string, requestTarget: typeof target | "original", resultId?: string) => {
         let url = detailCache.current.get(cacheKey);
         if (!url) {
@@ -926,8 +739,6 @@ function App() {
         }
         return url;
       };
-      // One sequence owns the processing worker: visible detail first, comparison
-      // only when requested, then the overview. A new sequence supersedes it.
       if (pixelZoom && width > 0 && height > 0 && (!residual || processed)) {
         const url = await load(detailKey, target, processed?.resultId);
         if (!current()) return;
@@ -938,71 +749,8 @@ function App() {
           setDetailView({key, url, beforeUrl, x, y, width, height});
         }
       }
-      if (!processed) return;
-      if (residual) {
-        if (residualPreview?.key === residualKey) {
-          setDraftPreview(null);
-          return;
-        }
-        const preview = await renderProcessed(path, quality, processed.resultId, detailRecipe, previewDimension, residualSettings);
-        if (!current()) return;
-        setDraftPreview(null);
-        setResidualPreview({ identity: draftIdentity, key: residualKey, url: `data:image/png;base64,${preview.png}` });
-        return;
-      }
-      if (editingMask && correctedGeometry && maskGeometryView?.key !== maskGeometryKey) {
-        const mask = await renderProcessed(path, quality, processed.resultId, detailRecipe, previewDimension);
-        if (!current()) return;
-        setMaskGeometryView({key: maskGeometryKey, url: `data:image/png;base64,${mask.png}`,
-          before: mask.before ? `data:image/png;base64,${mask.before}` : undefined});
-      }
-      if (rawView.high !== quality || (processed.key === recipeKey && processed.high === quality)) return;
-      let after = processedPreviewCache.current.get(previewKey);
-      if (!after) {
-        const previous = JSON.parse(processed.key);
-        const sameGeometry = previous.outputKind === exportKind
-          && previous.chromaticAberration === photo.chromaticAberration && previous.lensCorrection === photo.lensCorrection;
-        if (!released && processed.high === quality && sameGeometry && !(editingMask && correctedGeometry)) {
-          const draft = await recomposeRaw(path, recipeFor(photo, exportKind), quality, previewDimension, processed.resultId);
-          if (!current()) return;
-          setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
-          await new Promise((resolve) => window.setTimeout(resolve, 240));
-          if (!current()) return;
-        }
-        after = await renderProcessed(path, quality, processed.resultId, recipeFor(photo, exportKind), previewDimension);
-        retainPreview(processedPreviewCache.current, previewKey, after, 4);
-      }
-      if (!current()) return;
-      const preview = after;
-      setDraftPreview(null);
-      setPhotos((items) => items.map((item) => item.id === photo.id ? {
-        ...item, dirty: false, processed: {
-          url: `data:image/png;base64,${preview.png}`,
-          before: preview.before ? `data:image/png;base64,${preview.before}` : processed.before,
-           key: recipeKey, high: quality, resultId: processed.resultId,
-           inferenceKey: processed.inferenceKey ?? processed.key,
-          sourceVersion: preview.sourceVersion ?? processed.sourceVersion,
-        },
-      } : item));
     };
-    const timer = window.setTimeout(() => {
-      void refresh().catch((error) => {
-        if (current()) {
-          setFailedPreviewKey(activePreviewKey);
-          setRawError(String(error));
-        }
-      })
-        .finally(() => { if (current()) setProgress(""); });
-    }, released ? 0 : pixelZoom ? 60 : 180);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [library, processing, pixelZoom, compare, photo.id, photo.rawPath, rawView?.id, rawView?.sourceWidth,
-       rawView?.sourceHeight, rawView?.sourceVersion, rawView?.high, photo.processed?.resultId,
-       photo.processed?.key, photo.processed?.high, quality, previewDimension,
-      canvasSize.width, canvasSize.height, pan.x, pan.y, zoom, editingMask,
-       correctedGeometry, recipeKey, exportKind, adjusting, residualDisplay]);
+  }
   function restoreHistory(redo = false) {
     if (closing.current || processing || editLocked) return;
     const h = history.current.get(photo.id);
@@ -1749,7 +1497,7 @@ function App() {
                   {photo.rawPath && (
                     <IconButton
                       label="Refresh RAW preview"
-                      onClick={() => setRawRefresh((n) => n + 1)}
+                      onClick={refreshRaw}
                     >
                       <RotateCcw size={14} />
                     </IconButton>
