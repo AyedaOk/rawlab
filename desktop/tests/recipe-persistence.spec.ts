@@ -248,7 +248,7 @@ for (const timeout of [false, true]) test(`close keeps pending edits after save 
           }
           if(command==='plugin:event|unlisten') return null;
           if(command==='plugin:window|destroy') {destroyed++;return null;}
-          if(command==='processing_models') return {models:{denoise:[{id:'denoise',name:'Denoise',available:true}],sharpen:[],provider:'cpu'}};
+          if(command==='processing_models') return {models:{denoise:[{id:'denoise',name:'Denoise',available:true}],sharpen:[{id:'sharp',name:'Sharp',available:true}],provider:'cpu'}};
           if(command==='render_raw_preview') return {version:1,width:100,height:80,png,quality:'fast',metadata:{rawWidth:100,rawHeight:80}};
           if(command==='desktop_control') {
             const request=args.request;
@@ -257,6 +257,7 @@ for (const timeout of [false, true]) test(`close keeps pending edits after save 
             if(request.operation==='recipe_load') return {outcome:'missing',recipe:null};
             if(request.operation==='recipe_save') {
               saveAttempts++;
+              (window as any).__savedModel = request.recipe.sharpenModelId;
               if(saveAttempts===1 && await saveBarrier) throw new Error('disk full');
               return {saved:true};
             }
@@ -269,6 +270,7 @@ for (const timeout of [false, true]) test(`close keeps pending edits after save 
   await page.getByRole('button',{name:'Select a.ARW',exact:true}).dblclick();
   await page.getByRole('slider',{name:'Blend with denoised'}).fill('73');
   const close = page.evaluate(() => (window as any).__requestClose());
+  await expect.poll(() => page.evaluate(() => (window as any).__savedModel)).toBe('sharp');
   if(timeout) {
     await expect(page.getByText('Saving changes before closing...')).toBeVisible();
     await page.clock.fastForward(10_001);

@@ -1,6 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { flushSync } from "react-dom";
 import {
   Aperture,
   ArrowDownToLine,
@@ -48,91 +47,29 @@ import {
   estimateDepth,
   type DepthMap,
   listLibrary,
-  libraryMetadata,
-  saveLibraryMetadata,
   addLibraryPaths,
   removeLibraryPaths,
-  loadRecipe,
-  saveRecipe,
   listPresets,
   loadPreset,
   savePreset,
   deletePreset,
   getExternalSession,
   runExternalBatch,
-  finishExternal,
   type ExternalSession,
 } from "./desktop";
 import ModelManager from "./ModelManager";
 import { defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
 import BatchDialog from "./BatchDialog";
-import { PersistenceQueue } from "./persistence";
+import { initialLayer, usePhotoPersistence, type Layer, type Photo } from "./usePhotoPersistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
 import { type Mark, type DepthRange } from "./mask";
 import DepthRangeControls from "./DepthRangeControls";
 
-type Layer = {
-  marks: Mark[];
-  points: [number, number, boolean][];
-  aiMask?: string;
-  depth?: { map: string; range: DepthRange };
-  modelId: string;
-  id: number;
-  name: string;
-  enabled: boolean;
-  blend: number;
-  blendMode?: "original" | "smart";
-  sharpen: string;
-  strength: number;
-  feather: number;
-  blur: number;
-  inverted: boolean;
-  showMask: boolean;
-};
-type Photo = {
-  processed?: { url: string; before: string; key: string; inferenceKey?: string; high: boolean; resultId: string; sourceVersion?: string };
-  rawPath?: string;
-  metadata?: RawPreview["metadata"];
-  previewWidth?: number;
-  previewHeight?: number;
-  error?: string;
-  id: number;
-  name: string;
-  url: string;
-  identity: string;
-  layers: Layer[];
-  depthMaps?: Record<string, DepthMap>;
-  rating: number;
-  labels?: string[];
-  sharpenModelId?: string;
-  dirty: boolean;
-  highlights: boolean;
-  chromaticAberration: boolean;
-  lensCorrection: boolean;
-  preset: string;
-  kind: string;
-};
 function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
   return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
 }
-const initialLayer = (): Layer => ({
-  marks: [],
-  points: [],
-  modelId: "",
-  id: 0,
-  name: "Global",
-  enabled: true,
-  blend: 75,
-  blendMode: "original",
-  sharpen: "Off",
-  strength: 30,
-  feather: 0,
-  blur: 0,
-  inverted: false,
-  showMask: true,
-});
 const demo: Photo = {
   id: 0,
   name: "Alpine lake · demo illustration",
@@ -353,30 +290,9 @@ function App() {
     getVersion().then(setAppVersion).catch(() => {});
   }, []);
   const [externalSession, setExternalSession] = useState<ExternalSession | null>(null);
-  const externalSessionRef = useRef(externalSession);
-  const pendingExternalExit = useRef<number | undefined>(undefined);
-  const [externalPendingExit, setExternalPendingExit] = useState(false);
-  externalSessionRef.current = externalSession;
-  // Lock processing controls while a Darktable export runs or its failed save awaits retry,
-  // so the exported DNG and the persisted recipe cannot diverge.
-  const externalLock = !!externalSession && (processing || externalPendingExit);
   const photosRef = useRef(photos);
   photosRef.current = photos;
   const history = useRef(new Map<number, { undo: ReturnType<typeof recipeEdits>[]; redo: ReturnType<typeof recipeEdits>[] }>());
-  const photoRevisions = useRef(new Map<number, number>());
-  const metadataRevisions = useRef(new Map<number, number>());
-  const loadedRecipes = useRef(new Set<number>());
-  const loadedMetadata = useRef(new Set<number>());
-  const persistence = useRef<PersistenceQueue | null>(null);
-  const closing = useRef(false);
-  const closeFailed = useRef(false);
-  const [restoreEpoch, setRestoreEpoch] = useState(0);
-  const recipeRevision = (id: number) => photoRevisions.current.get(id) ?? 0;
-  useEffect(() => () => {
-    void persistence.current?.flushAll();
-  }, []);
-  const loadingRecipes = useRef(new Map<number, Promise<void>>());
-  const recipeLoadTokens = useRef(new Map<number, number>());
   const rawPreviewCache = useRef(new Map<string, RawPreview>());
   const processedPreviewCache = useRef(new Map<string, RawPreview>());
   const detailCache = useRef(new Map<string, string>());
@@ -449,18 +365,7 @@ function App() {
            for (const photo of restored) {
              void restoreMetadata(photo, () => cancelled);
              if (external?.recipeSource && photo === restored[0]) {
-               const preview = await renderRaw(photo.rawPath!, false, 400, true);
-               const stored = (await loadRecipe(external.recipeSource, preview.width, preview.height)).recipe;
-               if (stored && !cancelled) {
-                 loadedRecipes.current.add(photo.id);
-                 setPhotos((items) => items.map((item) => item.id === photo.id ? {
-                   ...item, layers: stored.layers.map((layer, index) => ({ ...initialLayer(), id: index, ...(layer as Partial<Layer>) })),
-                    highlights: stored.highlights !== false, sharpenModelId: stored.sharpenModelId,
-                    chromaticAberration: stored.chromaticAberration === true,
-                    lensCorrection: stored.lensCorrection === true,
-                    depthMaps: stored.depthMaps,
-                 } : item));
-               }
+               await restoreExternalRecipe(photo, external.recipeSource, () => cancelled);
              } else await restorePhotoRecipe(photo, () => cancelled);
           }
         }
@@ -485,77 +390,22 @@ function App() {
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
   );
+
   const batch = useBatchExport({ ensureDenoiseModels, setNotice, setProgress, reportModelDownload, processing });
   function refreshEditorModels() {
     void refreshModels().catch((error) => setNotice(String(error)));
   }
-  const [recipeError, setRecipeError] = useState<{ id: number; message: string } | null>(null);
-  const [failedPersistenceKey, setFailedPersistenceKey] = useState("");
-  if (!persistence.current) persistence.current = new PersistenceQueue((key, error) => {
-    setFailedPersistenceKey(key);
-    setNotice(`Could not save ${key.startsWith("recipe:") ? "recipe" : key.startsWith("preset:") ? "preset" : "photo metadata"}: ${String(error)}`);
-  }, (key) => {
-    closeFailed.current = false;
-    setFailedPersistenceKey((failed) => {
-      if (failed !== key) return failed;
-      return persistence.current?.failedKeys().find((candidate) => candidate !== key) ?? "";
-    });
-  });
-  useEffect(() => {
-    if (!isDesktop()) return;
-    let unlisten: (() => void) | undefined;
-    void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
-      const currentWindow = getCurrentWindow();
-      unlisten = await currentWindow.onCloseRequested(async (event) => {
-        event.preventDefault();
-        if (closing.current) return;
-        if (closeFailed.current) {
-          closeFailed.current = false;
-          closing.current = true;
-          try {
-            if (externalSessionRef.current) await finishExternal(3);
-            else await currentWindow.destroy();
-          } finally {
-            closing.current = false;
-          }
-          return;
-        }
-        closing.current = true;
-        setNotice("Saving changes before closing...");
-        let timeout: number | undefined;
-        try {
-          const save = (async () => {
-            while (loadingRecipes.current.size)
-              await new Promise((resolve) => window.setTimeout(resolve, 10));
-            for (const item of photosRef.current) enqueuePhotoPersistence(item, 0);
-            return persistence.current?.flushAll();
-          })();
-          const timeoutReached = new Promise<"timeout">((resolve) => {
-            timeout = window.setTimeout(() => resolve("timeout"), 10_000);
-          });
-          const saved = await Promise.race([save, timeoutReached]);
-          if (timeout) window.clearTimeout(timeout);
-          if (saved === "timeout") {
-            closeFailed.current = true;
-            setNotice("Saving timed out. Close again to leave without saving.");
-          } else if (saved) {
-            if (externalSessionRef.current) await finishExternal(3);
-            else await currentWindow.destroy();
-          } else {
-            closeFailed.current = true;
-            setNotice("Some changes could not be saved. Press the close button again to close without saving.");
-          }
-        } catch (error) {
-          if (timeout) window.clearTimeout(timeout);
-          closeFailed.current = true;
-          setNotice(`Could not close safely: ${String(error)} Press the close button again to close without saving.`);
-        } finally {
-          closing.current = false;
-        }
-      });
-    }).catch((error) => setNotice(`Could not install safe-close handling: ${String(error)}`));
-    return () => unlisten?.();
-  }, []);
+  const photo = photos.find((p) => p.id === currentId) ?? photos[0] ?? demo;
+  const {
+    closing, externalPendingExit, pendingExternalExit, finishSavedExternal,
+    recipeFor, recipeKey, recipeRevision, markRecipeChanged, markMetadataChanged,
+    recipeLoaded, metadataLoaded, restorePhotoRecipe, restoreExternalRecipe, restoreBatchRecipes, restoreMetadata,
+    scheduleMetadata, schedulePreset, flushPreviousPhoto, flushBeforeRemoval, flushBeforeExport, forgetPhoto,
+    recipeError, setRecipeError, failedPersistenceKey, retrySave,
+  } = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession });
+  // Lock processing controls while a Darktable export runs or its failed save awaits retry,
+  // so the exported DNG and the persisted recipe cannot diverge.
+  const externalLock = !!externalSession && (processing || externalPendingExit);
   const [settings, showSettings] = useState(false);
   const [presets, setPresets] = useState<
     {
@@ -837,8 +687,7 @@ function App() {
     observer.observe(canvas.current);
     return () => observer.disconnect();
   }, [library]);
-  const photo = photos.find((p) => p.id === currentId) ?? photos[0] ?? demo;
-  const editLocked = externalLock || (isDesktop() && !!photo.rawPath && !loadedRecipes.current.has(photo.id));
+  const editLocked = externalLock || (isDesktop() && !!photo.rawPath && !recipeLoaded);
   const selectedRawCount = selection.filter((id) => photos.find((item) => item.id === id)?.rawPath).length;
   const active = photo.layers.find((l) => l.id === layerId) ?? photo.layers[0];
   useEffect(() => {
@@ -912,22 +761,6 @@ function App() {
     photo.rawPath && rawView?.id === photo.id && rawView.high === quality
       ? rawView.url
       : photo.url;
-  function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb") {
-    const depthMaps = Object.fromEntries(Object.entries(p.depthMaps ?? {})
-      .filter(([key]) => p.layers.some(layer => layer.depth?.map === key)));
-    return {
-      ...(Object.keys(depthMaps).length ? { depthMaps } : {}),
-      layers: p.layers.map((l) => ({
-        ...l,
-        modelId: l.modelId || defaultDenoiseModel.id,
-      })),
-      highlights: p.highlights,
-      chromaticAberration: p.chromaticAberration,
-      lensCorrection: p.lensCorrection,
-      ...(outputKind ? { outputKind } : {}),
-      sharpenModelId: p.sharpenModelId ?? defaultSharpenModelId,
-    };
-  }
   function canRecomposePreview(processed: NonNullable<Photo["processed"]>, denoiseOnly = false) {
     try {
       const previous = JSON.parse(processed.inferenceKey ?? processed.key) as ReturnType<typeof recipeFor>;
@@ -941,39 +774,6 @@ function App() {
       return false;
     }
   }
-  function enqueuePhotoPersistence(item: Photo, delay: number) {
-    if (!isDesktop() || !item.rawPath) return;
-    const path = item.rawPath;
-    if (loadedRecipes.current.has(item.id) && !loadingRecipes.current.has(item.id)) {
-      const snapshot = recipeFor(item);
-      persistence.current!.schedule(`recipe:${path}`, delay, () =>
-        saveRecipe(path, snapshot, item.previewWidth ?? 1024, item.previewHeight ?? 1024));
-    }
-    if (loadedMetadata.current.has(item.id)) {
-      const labels = [...(item.labels ?? [])];
-      persistence.current!.schedule(`metadata:${path}`, delay, () =>
-        saveLibraryMetadata(path, item.rating, labels));
-    }
-  }
-  const recipeKey = useMemo(
-    () => JSON.stringify(recipeFor(photo, exportKind)),
-    [photo, defaultSharpenModelId, exportKind],
-  );
-  useEffect(() => {
-    if (!isDesktop() || !photo.rawPath || !loadedRecipes.current.has(photo.id) || loadingRecipes.current.has(photo.id)) return;
-    const path = photo.rawPath;
-     const snapshot = recipeFor(photo);
-     const width = photo.previewWidth ?? 1024;
-     const height = photo.previewHeight ?? 1024;
-     persistence.current!.schedule(`recipe:${path}`, 700, () => saveRecipe(path, snapshot, width, height));
-  }, [photo.id, photo.rawPath, photo.previewWidth, photo.previewHeight, recipeKey, restoreEpoch]);
-  useEffect(() => {
-    if (!isDesktop() || !photo.rawPath || !loadedMetadata.current.has(photo.id)) return;
-    const path = photo.rawPath;
-    const rating = photo.rating;
-    const labels = [...(photo.labels ?? [])];
-    persistence.current!.schedule(`metadata:${path}`, 300, () => saveLibraryMetadata(path, rating, labels));
-  }, [photo.id, photo.rawPath, photo.rating, photo.labels]);
   const processedCurrent =
     photo.processed?.key === recipeKey
       && (!rawView?.sourceVersion || !photo.processed.sourceVersion
@@ -1013,14 +813,6 @@ function App() {
     image.src = beforeUrl;
     void image.decode().catch(() => {});
   }, [beforeUrl]);
-  async function finishSavedExternal(code: number) {
-    pendingExternalExit.current = code;
-    setExternalPendingExit(true);
-    if (!await persistence.current?.flushAll()) throw new Error("Could not save changes. Retry save before returning to Darktable.");
-    await finishExternal(code);
-    pendingExternalExit.current = undefined;
-    setExternalPendingExit(false);
-  }
   async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
     selectedPhoto: Photo = photo) {
     const photo = selectedPhoto;
@@ -1063,8 +855,7 @@ function App() {
         : undefined;
       if (exporting && !externalBatch && !destination) return;
       if (exporting) {
-        enqueuePhotoPersistence(photo, 0);
-        if (!await persistence.current?.flushAll()) throw new Error("Could not save changes. Retry save before exporting.");
+        await flushBeforeExport(photo);
       }
       editorOperation.current = "editor";
       await ensureDenoiseModels([recipe], {
@@ -1293,7 +1084,7 @@ function App() {
     const saved = (redo ? h.redo : h.undo).pop();
     if (!saved) return;
     (redo ? h.undo : h.redo).push(recipeEdits(photo));
-    photoRevisions.current.set(photo.id, recipeRevision(photo.id) + 1);
+    markRecipeChanged(photo.id);
     mark.current = null;
     setDepthDraft(undefined);
     maskRect.current = null;
@@ -1309,7 +1100,7 @@ function App() {
   }
   function patchPhoto(values: Partial<Photo>) {
     if (closing.current) return;
-    if (isDesktop() && photo.rawPath && !loadedMetadata.current.has(photo.id)
+    if (isDesktop() && photo.rawPath && !metadataLoaded(photo.id)
         && (values.rating !== undefined || values.labels !== undefined)) {
       void restoreMetadata(photo);
       setNotice("Reloading ratings and labels. Try the change again after they load.");
@@ -1319,9 +1110,9 @@ function App() {
       || values.chromaticAberration !== undefined || values.lensCorrection !== undefined
       || values.sharpenModelId !== undefined || values.depthMaps !== undefined || values.preset !== undefined;
     if (editLocked && changesRecipe) return;
-    if (changesRecipe) photoRevisions.current.set(photo.id, recipeRevision(photo.id) + 1);
+    if (changesRecipe) markRecipeChanged(photo.id);
     if (values.rating !== undefined || values.labels !== undefined)
-      metadataRevisions.current.set(photo.id, (metadataRevisions.current.get(photo.id) ?? 0) + 1);
+      markMetadataChanged(photo.id);
     if (changesRecipe) {
       let h = history.current.get(photo.id);
       if (!h) {
@@ -1366,84 +1157,11 @@ function App() {
       return;
     }
   }
-  async function restoreMetadata(item: Photo, cancelled = () => false) {
-    if (!item.rawPath) return;
-    const revision = metadataRevisions.current.get(item.id);
-    try {
-      const stored = await libraryMetadata(item.rawPath);
-      if (cancelled() || metadataRevisions.current.get(item.id) !== revision) return;
-      flushSync(() => setPhotos(items => items.map(p => p.id === item.id ? {...p, ...stored} : p)));
-      loadedMetadata.current.add(item.id);
-    } catch (error) {
-      if (!cancelled()) setNotice(`Could not read ratings and labels for ${item.name}: ${String(error)}`);
-    }
-  }
-  function restorePhotoRecipe(selected: Photo, cancelled = () => false): Promise<void> {
-    if (!selected.rawPath || loadedRecipes.current.has(selected.id)) return Promise.resolve();
-    const existing = loadingRecipes.current.get(selected.id);
-    if (existing) return existing;
-    const task = readPhotoRecipe(selected, selected.rawPath, cancelled);
-    loadingRecipes.current.set(selected.id, task);
-    return task;
-  }
-  async function readPhotoRecipe(selected: Photo, path: string, cancelled: () => boolean) {
-    const id = selected.id;
-    const revision = recipeRevision(id);
-    const token = (recipeLoadTokens.current.get(id) ?? 0) + 1;
-    recipeLoadTokens.current.set(id, token);
-    let loadSucceeded = false;
-    try {
-      let width = selected.previewWidth;
-      let height = selected.previewHeight;
-      if (!width || !height) {
-        const preview = await renderRaw(path, false, 400, true);
-        width = preview.width;
-        height = preview.height;
-        if (!cancelled() && recipeLoadTokens.current.get(id) === token)
-          setPhotos((items) => items.map((item) => item.id === id && item.rawPath === path
-            ? { ...item, url: `data:image/png;base64,${preview.png}`, metadata: preview.metadata, previewWidth: width, previewHeight: height }
-            : item));
-      }
-      if (cancelled()) return;
-      const stored = (await loadRecipe(path, width, height)).recipe;
-      loadSucceeded = true;
-      if (recipeLoadTokens.current.get(id) === token && !cancelled())
-        setRecipeError((error) => error?.id === id ? null : error);
-      if (!stored || !Array.isArray(stored.layers) || recipeRevision(id) !== revision
-        || recipeLoadTokens.current.get(id) !== token || cancelled()) return;
-      flushSync(() => setPhotos((items) => items.map((item) => item.id === id && item.rawPath === path ? {
-        ...item,
-        layers: stored.layers.map((layer, index) => {
-          const storedLayer = layer as Partial<Layer>;
-          return { ...initialLayer(), id: index, ...storedLayer, marks: Array.isArray(storedLayer.marks) ? storedLayer.marks : [], points: Array.isArray(storedLayer.points) ? storedLayer.points : [] };
-        }),
-        highlights: stored.highlights !== false,
-        chromaticAberration: stored.chromaticAberration === true,
-        lensCorrection: stored.lensCorrection === true,
-        sharpenModelId: stored.sharpenModelId,
-        depthMaps: stored.depthMaps,
-      } : item)));
-    } catch (error) {
-      if (recipeLoadTokens.current.get(id) === token) {
-        if (!cancelled()) setRecipeError({ id,
-          message: `Could not restore recipe for ${selected.name}: ${String(error).trim() || "No error details from the worker"}` });
-      }
-    } finally {
-      if (recipeLoadTokens.current.get(id) === token) {
-        loadingRecipes.current.delete(id);
-        if (loadSucceeded && !cancelled() && recipeRevision(id) === revision) {
-          loadedRecipes.current.add(id);
-          setRestoreEpoch((value) => value + 1);
-        }
-      }
-    }
-  }
   function openPhoto(id: number) {
     const selected = photos.find((item) => item.id === id) ?? photos[0];
     if (!selected) return;
     if (photo.rawPath && photo.id !== selected.id) {
-      void persistence.current?.flush(`recipe:${photo.rawPath}`);
-      void persistence.current?.flush(`metadata:${photo.rawPath}`);
+      flushPreviousPhoto(photo.rawPath);
     }
     setPan({ x: 0, y: 0 });
     panStart.current = null;
@@ -1580,17 +1298,7 @@ function App() {
       .map((id) => photos.find((item) => item.id === id))
       .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
-    return batch.start(sources, async (isCancelled) => {
-      for (const item of selectedPhotos) {
-        if (isCancelled()) throw new Error("Cancelled");
-        await restorePhotoRecipe(item);
-      }
-      return selectedPhotos.map(({id, name}) => {
-        const current = photosRef.current.find(item => item.id === id);
-        if (!current || !loadedRecipes.current.has(id)) throw new Error(`Could not restore recipe for ${name}`);
-        return recipeFor(current, exportKind);
-      });
-    });
+    return batch.start(sources, (isCancelled) => restoreBatchRecipes(selectedPhotos, isCancelled));
   }
   function pick(id: number, event: React.MouseEvent) {
     const additive = event.ctrlKey || event.metaKey;
@@ -1620,8 +1328,7 @@ function App() {
       .map((item) => item.rawPath)
       .filter((path): path is string => Boolean(path));
     for (const path of paths) {
-      if (!await persistence.current?.flush(`recipe:${path}`) ||
-          !await persistence.current?.flush(`metadata:${path}`)) {
+      if (!await flushBeforeRemoval(path)) {
         setContextMenu(null);
         setNotice("Could not remove photos. Retry save before removing them.");
         return;
@@ -1641,12 +1348,7 @@ function App() {
         urls.current = urls.current.filter((entry) => entry !== item.url);
       }
       history.current.delete(item.id);
-      photoRevisions.current.delete(item.id);
-      metadataRevisions.current.delete(item.id);
-      loadedRecipes.current.delete(item.id);
-      loadedMetadata.current.delete(item.id);
-      recipeLoadTokens.current.delete(item.id);
-      loadingRecipes.current.delete(item.id);
+      forgetPhoto(item);
     }
     const remaining = photosRef.current.filter((item) => !removed.has(item.id));
     setPhotos(remaining);
@@ -1688,8 +1390,8 @@ function App() {
     const ids = new Set(selection);
     if (isDesktop()) {
       for (const item of photosRef.current.filter(item => ids.has(item.id) && item.rawPath)) {
-        if (!loadedMetadata.current.has(item.id)) await restoreMetadata(item);
-        if (!loadedMetadata.current.has(item.id)) return;
+        if (!metadataLoaded(item.id)) await restoreMetadata(item);
+        if (!metadataLoaded(item.id)) return;
       }
     }
     if (closing.current) return;
@@ -1697,12 +1399,8 @@ function App() {
       .filter((item) => ids.has(item.id))
       .map((item) => ({ ...item, ...values }));
     for (const next of updates) {
-      metadataRevisions.current.set(next.id, (metadataRevisions.current.get(next.id) ?? 0) + 1);
-      if (next.rawPath) {
-        const path = next.rawPath;
-        const labels = [...(next.labels ?? [])];
-        persistence.current!.schedule(`metadata:${path}`, 0, () => saveLibraryMetadata(path, next.rating, labels));
-      }
+      markMetadataChanged(next.id);
+      scheduleMetadata(next, 0);
     }
     const byId = new Map(updates.map((item) => [item.id, item]));
     setPhotos((items) => items.map((item) => byId.get(item.id) ?? item));
@@ -2522,7 +2220,7 @@ function App() {
                         onClick={() => {
                           const name = photo.preset;
                           setPresets((ps) => ps.filter((p) => p.name !== name));
-                           if (isDesktop()) persistence.current!.schedule(`preset:${name}`, 0, () => deletePreset(name));
+                           if (isDesktop()) schedulePreset(name, () => deletePreset(name));
                           setPhotos((ps) =>
                             ps.map((p) =>
                               p.preset === name ? { ...p, preset: "" } : p,
@@ -2911,15 +2609,7 @@ function App() {
           onClick={() => { setNotice(""); setRecipeError((error) => error?.id === photo.id ? null : error); }}>
           <X size={14} />
         </IconButton>}
-        {failedPersistenceKey && <button className="subtle" onClick={() => {
-          setNotice("Retrying save...");
-          void persistence.current?.retry(failedPersistenceKey).then(async (saved) => {
-            if (saved) {
-              setFailedPersistenceKey(persistence.current?.failedKeys()[0] ?? "");
-              if (pendingExternalExit.current !== undefined) await finishSavedExternal(pendingExternalExit.current);
-            }
-          }).catch((error) => setNotice(String(error)));
-        }}>Retry save</button>}
+        {failedPersistenceKey && <button className="subtle" onClick={retrySave}>Retry save</button>}
         <span className={`status-state ${pendingChanges ? "pending" : "ready"}`}>
           {progress || (updatingPreview ? "Updating preview…" : pendingChanges ? "Changes pending" : "Visual preview ready")}
         </span>
@@ -2955,7 +2645,7 @@ function App() {
                  const snapshot = recipeFor({ ...photo, preset: name });
                  const width = photo.previewWidth ?? 1024;
                  const height = photo.previewHeight ?? 1024;
-                 persistence.current!.schedule(`preset:${name}`, 0, () => savePreset(name, snapshot, width, height));
+                 schedulePreset(name, () => savePreset(name, snapshot, width, height));
                }
               patchPhoto({ preset: name });
               setSavingPreset(false);
