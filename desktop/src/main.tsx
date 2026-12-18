@@ -42,15 +42,7 @@ import {
   supersedePreviews,
   exportDestination,
   exportLinearDestination,
-  chooseOutputDirectory,
   cancelProcessing,
-  processBatch,
-  batchStatus as loadBatchStatus,
-  runBatch,
-  retryBatch,
-  cancelBatch,
-  discardBatch,
-  cancelBatchProcessing,
   type BatchStatus,
   segmentRaw,
   estimateDepth,
@@ -73,6 +65,8 @@ import {
 } from "./desktop";
 import ModelManager from "./ModelManager";
 import { defaultDenoiseModel, useModels } from "./useModels";
+import { useBatchExport } from "./useBatchExport";
+import BatchDialog from "./BatchDialog";
 import { PersistenceQueue } from "./persistence";
 import MaskOverlay, { type MaskOverlayHandle } from "./MaskOverlay";
 import MaskGuides, { type MaskGuidesHandle } from "./MaskGuides";
@@ -245,7 +239,6 @@ function App() {
   const [selection, setSelection] = useState<number[]>([]);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: number } | null>(null);
   const [library, setLibrary] = useState(true);
-  const [batchView, setBatchView] = useState(false);
   const libraryRef = useRef(library);
   libraryRef.current = library;
   const [layerId, setLayerId] = useState(0);
@@ -349,15 +342,11 @@ function App() {
   }, [adjusting, library, processing, currentId]);
   const processingRequest = useRef(false);
   const preparationCancelled = useRef(false);
-  const batchCancelled = useRef(false);
   const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
   const samRequest = useRef(0);
-  const [batchBusy, setBatchBusy] = useState(false);
-  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
-  const [batchQueue, setBatchQueue] = useState<BatchStatus | null>(null);
-  const [batchRecoveryError, setBatchRecoveryError] = useState("");
   const [progress, setProgress] = useState("");
   const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
+  const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isDesktop()) return;
@@ -415,12 +404,10 @@ function App() {
     let cleanup: (() => void) | undefined;
     import("@tauri-apps/api/event")
       .then(async ({ listen }) => {
-        const unlisten = await listen<{ progress: number; total: number; stage?: string; jobs?: BatchStatus["jobs"]; snapshot?: string; completed?: number; remaining?: number }>(
+        const unlisten = await listen<{ progress: number; total: number; stage?: string } & Partial<BatchStatus>>(
           "rawlab-progress",
           (e) => {
-            if (e.payload.jobs && e.payload.snapshot)
-              setBatchQueue({snapshot:e.payload.snapshot,jobs:e.payload.jobs,
-                completed:e.payload.completed ?? 0,remaining:e.payload.remaining ?? 0});
+            batch.onProgress(e.payload);
             const stage = e.payload.stage ?? "Processing tile";
             setProgress(e.payload.total > 1
               ? `${stage} ${e.payload.progress} of ${e.payload.total}`
@@ -443,11 +430,7 @@ function App() {
       .then(async ([external, libraryResult, presetResult]) => {
         if (cancelled) return;
         setExternalSession(external);
-        if (!external)
-          void loadBatchStatus().then((status) => {
-            setBatchQueue(status); setBatchRecoveryError("");
-            if (status.snapshot) setBatchDialogOpen(true);
-          }).catch((error) => { setBatchRecoveryError(String(error)); });
+        if (!external) void batch.recover();
         const persisted = (external?.sources ?? libraryResult.paths).filter((path) => /\.(arw|cr2|cr3|dng|nef|nrw|orf|rw2|pef|raf|srw|raw)$/i.test(path));
         const restored: Photo[] = [];
         for (const path of persisted) {
@@ -502,6 +485,7 @@ function App() {
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
   );
+  const batch = useBatchExport({ ensureDenoiseModels, setNotice, setProgress, reportModelDownload, processing });
   function refreshEditorModels() {
     void refreshModels().catch((error) => setNotice(String(error)));
   }
@@ -1037,7 +1021,6 @@ function App() {
     pendingExternalExit.current = undefined;
     setExternalPendingExit(false);
   }
-  const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
     selectedPhoto: Photo = photo) {
     const photo = selectedPhoto;
@@ -1051,7 +1034,7 @@ function App() {
       }
       return;
     }
-    if (processingRequest.current) return;
+    if (processingRequest.current || batch.batchBusy) return;
     if (exporting && pendingExternalExit.current !== undefined) {
       await finishSavedExternal(pendingExternalExit.current).catch((error) => setNotice(String(error)));
       return;
@@ -1458,7 +1441,6 @@ function App() {
   function openPhoto(id: number) {
     const selected = photos.find((item) => item.id === id) ?? photos[0];
     if (!selected) return;
-    setBatchView(false);
     if (photo.rawPath && photo.id !== selected.id) {
       void persistence.current?.flush(`recipe:${photo.rawPath}`);
       void persistence.current?.flush(`metadata:${photo.rawPath}`);
@@ -1593,107 +1575,22 @@ function App() {
       importing.current = false;
     }
   }
-  async function exportSelectedBatch() {
-    if (!isDesktop()) {
-      setNotice("Batch export requires the desktop application.");
-      return;
-    }
+  function exportSelectedBatch() {
     const selectedPhotos = selection
       .map((id) => photos.find((item) => item.id === id))
       .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
-    if (!sources.length) {
-      setNotice("Select at least one RAW photograph first.");
-      return;
-    }
-    const directory = await chooseOutputDirectory();
-    if (!directory) return;
-    setBatchDialogOpen(true);
-    setBatchBusy(true);
-    batchCancelled.current = false;
-    setProgress("Preparing export…");
-    let prepared = false;
-    try {
+    return batch.start(sources, async (isCancelled) => {
       for (const item of selectedPhotos) {
-        if (batchCancelled.current) throw new Error("Cancelled");
+        if (isCancelled()) throw new Error("Cancelled");
         await restorePhotoRecipe(item);
       }
-      const recipes = selectedPhotos.map(({id, name}) => {
+      return selectedPhotos.map(({id, name}) => {
         const current = photosRef.current.find(item => item.id === id);
         if (!current || !loadedRecipes.current.has(id)) throw new Error(`Could not restore recipe for ${name}`);
         return recipeFor(current, exportKind);
       });
-      await ensureDenoiseModels(recipes, {
-        scope: "batch",
-        isCancelled: () => batchCancelled.current,
-        onDownload: reportModelDownload,
-      });
-      prepared = true;
-      setProgress("Creating batch queue…");
-      const result = await processBatch(
-        sources,
-        directory,
-        recipes,
-        () => batchCancelled.current,
-        (status) => { setBatchQueue(status); setNotice(`Batch export: ${status.completed}/${status.jobs.length} complete`); },
-      );
-      setBatchQueue(result);
-      setNotice(batchCancelled.current ? "Batch cancelled." : `Batch export finished: ${result.completed}/${result.jobs.length} complete`);
-    } catch (error) {
-      if (!prepared) setBatchDialogOpen(false);
-      setNotice(!prepared && batchCancelled.current ? "Batch cancelled." : `Batch export failed: ${String(error)}`);
-    } finally {
-      setProgress("");
-      setBatchBusy(false);
-    }
-  }
-  async function closeBatchDialog() {
-    if (batchBusy) {
-      await stopBatch();
-      return;
-    }
-    setBatchDialogOpen(false);
-  }
-  async function continueBatch(retry = false) {
-    batchCancelled.current = false;
-    setBatchBusy(true);
-    try {
-      if (retry) setBatchQueue(await retryBatch());
-      const result = await (batchCancelled.current ? cancelBatch() : runBatch());
-      setBatchQueue(result);
-      setBatchRecoveryError("");
-      setNotice(batchCancelled.current ? "Batch cancelled." : `Batch export: ${result.completed}/${result.jobs.length} complete`);
-    } catch (error) {
-      setNotice(`Batch export failed: ${String(error)}`);
-      void loadBatchStatus().then(setBatchQueue).catch(() => {});
-    } finally {
-      setBatchBusy(false);
-    }
-  }
-  async function discardBrokenBatch() {
-    try {
-      setBatchQueue(await discardBatch());
-      setBatchRecoveryError("");
-      setBatchDialogOpen(false);
-      setNotice("Damaged batch recovery data was discarded.");
-    } catch (error) {
-      setNotice(`Could not discard batch recovery data: ${String(error)}`);
-    }
-  }
-  async function stopBatch() {
-    try {
-      if (batchBusy) {
-        batchCancelled.current = true;
-        setNotice("Cancelling batch after the current processing checkpoint…");
-        await cancelBatchProcessing();
-      }
-      else {
-        setBatchQueue(await cancelBatch());
-        setNotice("Batch cancelled.");
-      }
-    } catch (error) {
-      setNotice(`Could not cancel batch: ${String(error)}`);
-    }
+    });
   }
   function pick(id: number, event: React.MouseEvent) {
     const additive = event.ctrlKey || event.metaKey;
@@ -1937,19 +1834,19 @@ function App() {
         <nav aria-label="Workspace">
           <button
             className={library ? "tab selected" : "tab"}
-             onClick={() => { setBatchView(false); setLibrary(true); }}
+             onClick={() => setLibrary(true)}
           >
             <Grid2X2 size={16} /> Library
           </button>
           <button
-             className={!library && !batchView ? "tab selected" : "tab"}
+             className={!library ? "tab selected" : "tab"}
             disabled={!photos.length}
             onClick={() => openPhoto(currentId)}
           >
             <SlidersHorizontal size={16} /> Edit
          </button>
-          {!externalSession && (batchQueue?.snapshot || batchRecoveryError) && (
-            <button className="tab" onClick={() => setBatchDialogOpen(true)}>Saved batch</button>
+          {!externalSession && batch.hasSavedBatch && (
+            <button className="tab" disabled={batch.blocked} onClick={batch.open}>Saved batch</button>
           )}
         </nav>
         <IconButton label="Preferences" onClick={() => showSettings(true)}>
@@ -1957,7 +1854,7 @@ function App() {
         </IconButton>
       </header>
       <div
-         className={`workspace ${library ? "library-workspace" : batchView ? "batch-workspace" : "editor-workspace"}`}
+         className={`workspace ${library ? "library-workspace" : "editor-workspace"}`}
       >
         {library ? (
           <>
@@ -2074,37 +1971,6 @@ function App() {
                   )}
                 </div>
               </div>
-              {false && batchRecoveryError && (
-                <section className="batch-queue" aria-label="Batch recovery error">
-                  <div className="batch-summary">
-                    <div><strong>Batch recovery needs attention</strong><span>{batchRecoveryError}</span></div>
-                    <button className="button" onClick={() => void discardBrokenBatch()}>Discard recovery</button>
-                  </div>
-                </section>
-              )}
-              {false && batchQueue?.snapshot && batchQueue!.jobs.length > 0 && (
-                <section className="batch-queue" aria-label="Batch queue">
-                  <div className="batch-summary">
-                    <div><strong>Batch queue</strong><span>{batchQueue!.completed}/{batchQueue!.jobs.length} complete</span>{batchBusy && <span>{progress}</span>}</div>
-                    <div className="batch-actions">
-                      {batchQueue!.remaining > 0 && !batchBusy && <button className="button" onClick={() => void continueBatch(false)}>Resume</button>}
-                      {batchQueue!.jobs.some((job) => job.state === 3 || job.state === 4) && !batchBusy
-                        && <button className="button" onClick={() => void continueBatch(true)}>Retry failed</button>}
-                      {batchQueue!.remaining > 0 && <button className="button secondary" onClick={() => void stopBatch()}>{batchBusy ? "Cancel running" : "Cancel queue"}</button>}
-                    </div>
-                  </div>
-                  <div className="batch-jobs">
-                    {batchQueue!.jobs.map((job) => (
-                      <div className="batch-job" key={`${job.source}:${job.output}`}>
-                        <span className={`batch-state state-${job.state}`}>{["Pending","Running","Completed","Failed","Cancelled"][job.state]}</span>
-                        <span title={job.source}>{job.source.split(/[\\/]/).pop()}</span>
-                        <span className="batch-output" title={job.output}>{job.output.split(/[\\/]/).pop()}</span>
-                        {job.message && <span className="batch-error">{job.message}</span>}
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
               <div className="library-grid">
                 {visiblePhotos.map((p) => (
                   <button
@@ -2160,25 +2026,6 @@ function App() {
               </div>
             </main>
           </>
-        ) : batchView ? (
-          <section className="batch-panel" role="region" aria-label="Batch queue">
-            <div className="batch-view-header">
-              <div><h1>Batch queue</h1><p>Recoverable exports and processing jobs</p></div>
-              <div className="batch-actions">
-                {batchQueue?.remaining && !batchBusy && <button className="button" onClick={() => void continueBatch(false)}>Resume</button>}
-                {batchQueue?.jobs.some((job) => job.state === 3 || job.state === 4) && !batchBusy && <button className="button" onClick={() => void continueBatch(true)}>Retry failed</button>}
-                {batchQueue?.remaining ? <button className="button secondary" onClick={() => void stopBatch()}>{batchBusy ? "Cancel running" : "Cancel queue"}</button> : null}
-                {batchQueue?.snapshot && !batchBusy && <button className="button secondary" onClick={() => void discardBrokenBatch()}>Clear queue</button>}
-              </div>
-            </div>
-            {batchRecoveryError && <div className="batch-alert" role="region" aria-label="Batch recovery error"><strong>Recovery unavailable</strong><span>{batchRecoveryError}</span><button className="button" onClick={() => void discardBrokenBatch()}>Discard recovery</button></div>}
-            {batchQueue && batchQueue.snapshot ? <>
-              <div className="batch-progress" role="status"><strong>{batchQueue.completed}/{batchQueue.jobs.length} complete</strong>{batchBusy && <span>{progress}</span>}</div>
-              <div className="batch-jobs batch-jobs-large">{batchQueue.jobs.map((job) => <div className="batch-job" key={`${job.source}:${job.output}`}>
-                <span className={`batch-state state-${job.state}`}>{["Pending","Running","Completed","Failed","Cancelled"][job.state]}</span><span title={job.source}>{job.source.split(/[\\/]/).pop()}</span><span className="batch-output" title={job.output}>{job.output.split(/[\\/]/).pop()}</span>{job.message && <span className="batch-error">{job.message}</span>}
-              </div>)}</div>
-            </> : !batchRecoveryError && <div className="batch-empty"><Layers size={28}/><strong>No saved batch queue</strong><span>Select photographs in the Library and choose Batch export.</span></div>}
-          </section>
         ) : (
           <>
             <main className="main">
@@ -3043,7 +2890,7 @@ function App() {
                 </div>
                 <button
                   className="primary wide"
-                  disabled={processing || rawBusy || batchBusy}
+                  disabled={rawBusy || batch.blocked}
                   onClick={() => externalSession ? void updateProcessing(true, exportKind) : selectedRawCount > 1 ? void exportSelectedBatch() : void updateProcessing(true, exportKind)}
                 >
                   <ArrowDownToLine size={16} /> {externalSession?.mode === "batch" ? `Export batch to Darktable (${externalSession.sources.length})` : externalSession ? "Export and return to Darktable" : selectedRawCount > 1 ? `Export selected (${selectedRawCount})` : "Export DNG"}
@@ -3053,28 +2900,7 @@ function App() {
           </>
         )}
       </div>
-      {batchDialogOpen && (batchBusy || batchQueue || batchRecoveryError) && (
-        <div className="modal-backdrop" role="presentation">
-          <section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-dialog-title">
-            <div className="export-dialog-header">
-              <div><h2 id="export-dialog-title">Batch export</h2><p>{batchBusy ? progress || "Preparing export…" : `${batchQueue?.completed ?? 0} complete`}</p></div>
-              <button className="subtle" onClick={() => void closeBatchDialog()}>{batchBusy ? "Cancel" : "Close"}</button>
-            </div>
-            <div className="export-dialog-jobs">
-              {batchRecoveryError && <p role="alert">{batchRecoveryError}</p>}
-              {batchQueue?.jobs.map((job) => <div className="export-dialog-job" key={`${job.source}:${job.output}`}>
-                <span className={`batch-state state-${job.state}`}>{["Pending","Running","Completed","Failed","Cancelled"][job.state]}</span>
-                <span>{job.source.split(/[\\/]/).pop()}</span>
-                {job.message && <small>{job.message}</small>}
-              </div>)}
-            </div>
-            {!batchBusy && <div className="dialog-actions">
-              {!batchRecoveryError && !!batchQueue?.remaining && <button className="button" onClick={() => void continueBatch(true)}>Retry unfinished</button>}
-              <button className="button secondary" onClick={() => void discardBrokenBatch()}>Discard recovery</button>
-            </div>}
-          </section>
-        </div>
-      )}
+      <BatchDialog {...batch.dialog} progress={progress} />
       <footer className="status" aria-live="polite">
         <span className="status-message" title={recipeError?.id === photo.id ? recipeError.message : notice}>
           {recipeError?.id === photo.id ? recipeError.message : notice}

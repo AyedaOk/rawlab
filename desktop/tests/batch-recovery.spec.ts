@@ -9,7 +9,9 @@ for (const damaged of [false, true]) test(`recovery survives Close and supports 
       if(command==='processing_models') return {models:{denoise:[],sharpen:[],provider:'cpu'}};
       if(command==='desktop_control') {
         const op=args.request.operation; calls.push(op);
-        if(op==='library_list') return {paths:[]};
+        if(op==='library_list') return {paths:['/photos/a.ARW']};
+        if(op==='library_metadata') return {rating:0,labels:[]};
+        if(op==='recipe_load') return {outcome:'missing',recipe:null};
         if(op==='preset_list') return {names:[]};
         if(op==='batch_status' && damaged) throw Error('Damaged snapshot');
         if(op==='batch_status'||op==='batch_retry'||op==='batch_run') return queue;
@@ -30,6 +32,15 @@ for (const damaged of [false, true]) test(`recovery survives Close and supports 
   await dialog.getByRole('button',{name:'Close',exact:true}).click();
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).batchCalls.includes('batch_discard'))).toBe(false);
+  await page.getByRole('button',{name:'Select a.ARW',exact:true}).click();
+  await page.getByRole('button',{name:'Saved batch'}).click();
+  await expect(dialog.getByRole('button',{name:'Close'})).toBeFocused();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Select a.ARW',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).batchCalls.includes('library_remove'))).toBe(false);
   await page.getByRole('button',{name:'Saved batch'}).click();
   await dialog.getByRole('button',{name:'Discard recovery'}).click();
   await expect(dialog).toHaveCount(0);

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-for (const stage of ["batch download", "batch create", "Darktable download", "Darktable run"]) {
+for (const stage of ["batch download", "batch create", "batch cancel retry", "batch cancel failed", "Darktable download", "Darktable run"]) {
   test(`cancel during ${stage} stops the requested work`, async ({ page }) => {
     await page.addInitScript((stage) => {
       const paths = ["/photos/a.ARW", "/photos/b.ARW"];
@@ -18,7 +18,9 @@ for (const stage of ["batch download", "batch create", "Darktable download", "Da
         if (command === "plugin:dialog|open") return "/out";
         if (command === "cancel_processing" || command === "cancel_batch_processing") {
           calls.push(args?.scope ?? command);
+          if (stage === "batch cancel retry" && calls.length === 2) throw Error("Cancellation failed");
           release();
+          if (stage === "batch cancel failed") throw Error("Cancellation failed");
           return;
         }
         if (command === "run_external_batch") {
@@ -41,7 +43,13 @@ for (const stage of ["batch download", "batch create", "Darktable download", "Da
           }
           if (op.startsWith("batch_")) {
             calls.push(op);
-            if (op === "batch_create") await blocked;
+            if (stage === "batch cancel failed") {
+              if (op === "batch_run") {
+                await blocked;
+                return {...queue, completed:2, remaining:0, jobs:queue.jobs.map(job=>({...job,state:2,completed:true}))};
+              }
+            } else if (op === "batch_create") await blocked;
+            if (op === "batch_cancel") return {...queue,jobs:queue.jobs.map(job=>({...job,state:4}))};
             return queue;
           }
         }
@@ -62,11 +70,22 @@ for (const stage of ["batch download", "batch create", "Darktable download", "Da
       await page.getByRole("button", {name:"Edit", exact:true}).click();
       await page.getByRole("button", {name:"Export selected (2)"}).click();
       const op = stage.endsWith("download") ? "download:batch" : "batch_create";
-      await expect.poll(calls).toEqual([op]);
+      await expect.poll(calls).toEqual(stage === "batch cancel failed" ? [op,"batch_run"] : [op]);
       const dialog = page.getByRole("dialog", {name:"Batch export"});
       await dialog.getByRole("button", {name:"Cancel"}).click();
+      if (stage === "batch cancel retry") {
+        await expect.poll(calls).toEqual([op,"cancel_batch_processing"]);
+        await dialog.getByRole("button", {name:"Cancel"}).click();
+      }
       await expect(dialog.getByRole("button", {name:"Cancel"})).toHaveCount(0);
-      expect(await calls()).toEqual([op,"cancel_batch_processing",...(op === "batch_create" ? ["batch_cancel"] : [])]);
+      if (stage === "batch cancel failed") {
+        await dialog.getByRole("button",{name:"Close"}).click();
+        await expect(page.locator(".status-message")).toHaveText("Batch export finished: 2/2 complete");
+        return;
+      }
+      if (op === "batch_create") await expect(page.locator(".status-message")).toHaveText("Batch cancelled.");
+      expect(await calls()).toEqual([op,...Array(stage === "batch cancel retry" ? 2 : 1).fill("cancel_batch_processing"),
+        ...(op === "batch_create" ? ["batch_cancel"] : [])]);
     }
   });
 }

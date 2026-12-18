@@ -716,80 +716,9 @@ h1 {
 .library-actions button {
   white-space: nowrap;
 }
-.batch-queue {
-  margin: 12px 12px 0;
-  border: 1px solid #34383a;
-  border-radius: 10px;
-  background: #181a1b;
-  overflow: hidden;
-}
-.batch-summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.batch-summary strong,
-.batch-summary span { display: block; }
-.batch-summary span { color: var(--muted); font-size: 12px; margin-top: 2px; }
-.batch-actions { display: flex; gap: 7px; }
-.batch-actions .secondary { background: transparent; }
-.batch-jobs { max-height: 160px; overflow: auto; }
-.batch-job {
-  display: grid;
-  grid-template-columns: 76px minmax(120px, 1fr) minmax(120px, 1fr);
-  gap: 10px;
-  align-items: center;
-  padding: 7px 12px;
-  border-top: 1px solid #242728;
-  font-size: 12px;
-}
-.batch-job:first-child { border-top: 0; }
 .batch-state { color: #adb2b0; }
 .batch-state.state-2 { color: #82c99a; }
-.batch-state.state-3,
-.batch-error { color: #e28b83; }
-.batch-output { color: var(--muted); }
-.batch-error { grid-column: 2 / -1; }
-.batch-panel {
-  width: 100%;
-  padding: 24px;
-  overflow: auto;
-}
-.batch-view-header,
-.batch-progress {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-}
-.batch-view-header { border-bottom: 1px solid var(--border); padding-bottom: 18px; }
-.batch-view-header p { color: var(--muted); margin: 5px 0 0; }
-.batch-progress { padding: 18px 0 10px; color: var(--muted); }
-.batch-progress strong { color: #d8d8da; }
-.batch-jobs-large { max-height: none; border: 1px solid var(--border); border-radius: 10px; }
-.batch-alert {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 18px;
-  padding: 14px;
-  border: 1px solid #70413c;
-  border-radius: 10px;
-  color: #e7aaa3;
-}
-.batch-alert span { flex: 1; }
-.batch-empty {
-  min-height: 260px;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 8px;
-  color: var(--muted);
-}
-.batch-empty strong { color: #d8d8da; }
+.batch-state.state-3 { color: #e28b83; }
 .export-dialog {
   width: min(620px, 100%);
   max-height: min(720px, 90dvh);
