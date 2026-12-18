@@ -5,6 +5,10 @@ import {
 } from "./desktop";
 import { initialLayer, usePhotoPersistence, type Photo } from "./usePhotoPersistence";
 
+function rawIdentity(path: string) {
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replaceAll("\\", "/") : path;
+}
+
 const demo: Photo = {
   id: 0,
   name: "Alpine lake · demo illustration",
@@ -75,7 +79,7 @@ export function useLibrary({
         for (const path of persisted) {
           const id = nextPhoto.current++;
           const name = path.split(/[\\/]/).pop() || path;
-          restored.push({ id, name, identity: path, rawPath: path, url: "/raw-placeholder.svg", layers: [initialLayer()], rating: 0, labels: [], dirty: false, highlights: true, chromaticAberration: false, lensCorrection: false, preset: "", kind: "raw" });
+          restored.push({ id, name, identity: rawIdentity(path), rawPath: path, url: "/raw-placeholder.svg", layers: [initialLayer()], rating: 0, labels: [], dirty: false, highlights: true, chromaticAberration: false, lensCorrection: false, preset: "", kind: "raw" });
         }
         if (restored.length) {
           setPhotos((photos) => [...photos.filter((photo) => photo.kind !== "demo"), ...restored]);
@@ -165,13 +169,16 @@ export function useLibrary({
       const result = await chooseNativePreviews(folder);
       if (result) {
         importFiles(result.files);
-        const existing = new Set(photos.map((p) => p.identity));
-        const rawPhotos: Photo[] = result.raws
-          .filter((raw) => !existing.has(raw.identity))
-          .map((raw) => ({
+        const existing = new Set(photosRef.current.map((p) => p.identity));
+        const rawPhotos: Photo[] = [];
+        for (const raw of result.raws) {
+          const identity = rawIdentity(raw.path);
+          if (existing.has(identity)) continue;
+          existing.add(identity);
+          rawPhotos.push({
             id: nextPhoto.current++,
             name: raw.name,
-            identity: raw.identity,
+            identity,
             rawPath: raw.path,
             url: "/raw-placeholder.svg",
             layers: [initialLayer()],
@@ -182,7 +189,8 @@ export function useLibrary({
             lensCorrection: false,
             preset: "",
             kind: "raw",
-          }));
+          });
+        }
         if (rawPhotos.length) {
           setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...rawPhotos]);
           setSelection(rawPhotos.map((p) => p.id));
@@ -307,6 +315,7 @@ export function useLibrary({
     if (!library || !selection.length) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (document.querySelector(".modal-backdrop")) return;
       const target = event.target as HTMLElement;
       if (target.closest("input,textarea,select") || target.isContentEditable) return;
       event.preventDefault();

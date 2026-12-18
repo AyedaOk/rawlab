@@ -1,6 +1,6 @@
 import { isTauri, invoke } from "@tauri-apps/api/core";
 
-export type RawFile = { path: string; name: string; identity: string };
+export type RawFile = { path: string; name: string };
 export type RawPreview = {
   before?: string;
   output?: string;
@@ -279,7 +279,6 @@ export async function chooseNativePreviews(
         raws.push({
           path,
           name: relative || (await basename(path)),
-          identity: `${path}:${metadata.size}:${metadata.mtime?.getTime() ?? 0}`,
         });
         return;
       }

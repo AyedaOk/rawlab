@@ -12,6 +12,9 @@ function nativeBridge(paths: string[]) {
         calls.push({ command, args: args ? JSON.parse(JSON.stringify(args)) : args });
         if (command === 'external_session' || command === 'supersede_previews') return null;
         if (command === 'plugin:app|version') return '0.1.0';
+        if (command === 'plugin:dialog|open') return ['/photos/a.ARW', '/photos/b.ARW', '/photos/b.ARW'];
+        if (command === 'plugin:fs|stat') return { size: 64, mtime: null };
+        if (command === 'plugin:path|basename') return args.path.split('/').pop();
         if (command === 'raw_source_version') return 'v1';
         if (command === 'processing_models') return { models: { denoise: [{ id: 'hf:rawdenoise-okeinla-v1.1', name: 'Okeinla 1.1', available: true }], sharpen: [], provider: 'cpu' } };
         if (command === 'render_raw_preview') return { version: 1, width: 2, height: 2, png, quality: args.highQuality ? 'high' : 'fast', metadata: { rawWidth: 2, rawHeight: 2 } };
@@ -21,6 +24,7 @@ function nativeBridge(paths: string[]) {
           const request = args.request;
           if (request.operation === window.failSave && request.path === '/photos/b.ARW') throw new Error('disk full');
           if (request.operation === 'library_list') return { paths };
+          if (request.operation === 'library_add') return { paths: request.paths };
           if (request.operation === 'preset_list') return { names: [] };
           if (request.operation === 'batch_status') return { snapshot: null, jobs: [], completed: 0, remaining: 0 };
           if (request.operation === 'recipe_load') return { outcome: 'missing', recipe: null };
@@ -42,6 +46,15 @@ function removeCalls(page: import('@playwright/test').Page, path: string) {
     && call.args.request.paths.includes(target)), path);
 }
 
+test('RAW import skips restored paths and repeats within the picker', async ({ page }) => {
+  await page.addInitScript(nativeBridge(['/photos/a.ARW']));
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Select a.ARW' })).toBeVisible();
+  await page.getByRole('button', { name: 'Import Pictures', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Select b.ARW' })).toHaveCount(1);
+  await expect(page.locator('.photo-card')).toHaveCount(2);
+});
+
 test('removes library photographs with Delete and the context menu', async ({ page }) => {
   await page.addInitScript(nativeBridge(['/photos/a.ARW', '/photos/b.ARW']));
   await page.goto('/');
@@ -49,6 +62,13 @@ test('removes library photographs with Delete and the context menu', async ({ pa
   await expect(cards).toHaveCount(2);
 
   await page.getByRole('button', { name: 'Select a.ARW' }).click();
+  await page.getByRole('button', { name: 'Preferences' }).click();
+  const close = page.locator('.settings-modal').getByRole('button', { name: 'Close' });
+  await close.focus();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await close.click();
+  expect(await removeCalls(page, '/photos/a.ARW')).toBe(false);
   await page.keyboard.press('Delete');
   await expect(page.getByRole('button', { name: 'Select a.ARW' })).toHaveCount(0);
   await expect(cards).toHaveCount(1);
