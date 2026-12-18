@@ -25,22 +25,17 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  processRaw,
-  exportDestination,
-  exportLinearDestination,
-  cancelProcessing,
-  type BatchStatus,
   segmentRaw,
   estimateDepth,
   type DepthMap,
   loadPreset,
   savePreset,
   deletePreset,
-  runExternalBatch,
 } from "./desktop";
 import ModelManager from "./ModelManager";
 import { defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
+import { useProcessing } from "./useProcessing";
 import BatchDialog from "./BatchDialog";
 import { useLibrary } from "./useLibrary";
 import IconButton from "./IconButton";
@@ -91,13 +86,10 @@ function App() {
     resetEditor, clearHistory: (id) => history.current.delete(id),
   });
   const {
-    closing, externalPendingExit, pendingExternalExit, finishSavedExternal,
+    closing, externalPendingExit,
     recipeFor, recipeKey, recipeRevision, markRecipeChanged, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
-    schedulePreset, flushBeforeExport, recipeError, setRecipeError, failedPersistenceKey, retrySave,
+    schedulePreset, recipeError, setRecipeError, failedPersistenceKey, retrySave,
   } = persistence;
-  const processingRequest = useRef(false);
-  const preparationCancelled = useRef(false);
-  const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
   const samRequest = useRef(0);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
@@ -123,28 +115,6 @@ function App() {
   useEffect(() => {
     if (!isDesktop()) return;
     refreshEditorModels();
-    let stopped = false;
-    let cleanup: (() => void) | undefined;
-    import("@tauri-apps/api/event")
-      .then(async ({ listen }) => {
-        const unlisten = await listen<{ progress: number; total: number; stage?: string } & Partial<BatchStatus>>(
-          "rawlab-progress",
-          (e) => {
-            batch.onProgress(e.payload);
-            const stage = e.payload.stage ?? "Processing tile";
-            setProgress(e.payload.total > 1
-              ? `${stage} ${e.payload.progress} of ${e.payload.total}`
-              : `${stage}…`);
-          },
-        );
-        if (stopped) unlisten();
-        else cleanup = unlisten;
-      })
-      .catch(() => {});
-    return () => {
-      stopped = true;
-      cleanup?.();
-    };
   }, []);
   async function restorePresets(names: string[]) {
     const shared: typeof presets = [];
@@ -257,11 +227,13 @@ function App() {
     },
   });
   const {
-    rawView, rawBusy, rawError, setRawError, refreshRaw, previewDimension, canRecomposePreview,
+    rawView, rawBusy, rawError, setRawError, refreshRaw, canRecomposePreview,
     processedCurrent, pendingChanges, updatingPreview, setAdjusting,
   } = preview;
-  const rawViewRef = useRef(rawView);
-  rawViewRef.current = rawView;
+  const { updateProcessing, cancel } = useProcessing({
+    photo, setPhotos, externalSession, persistence, batch, preview, ensureDenoiseModels,
+    exportKind, quality, setProcessing, setProgress, setNotice, reportModelDownload, showSettings, patchPhoto,
+  });
   const dialog = useRef<HTMLDialogElement>(null);
   const nextLayer = useRef(1);
   useEffect(() => {
@@ -319,112 +291,6 @@ function App() {
     mark.current = null;
     maskRect.current = null;
   }, [photo.id, active.id, editingMask]);
-  async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
-    selectedPhoto: Photo = photo) {
-    const photo = selectedPhoto;
-    if (!isDesktop() || !photo.rawPath) {
-      if (exporting) showSettings(true);
-      else {
-        patchPhoto({ dirty: false });
-        setNotice(
-          "Preview interaction confirmed. No denoise or sharpening was performed.",
-        );
-      }
-      return;
-    }
-    if (processingRequest.current || batch.batchBusy) return;
-    if (exporting && pendingExternalExit.current !== undefined) {
-      await finishSavedExternal(pendingExternalExit.current).catch((error) => setNotice(String(error)));
-      return;
-    }
-    processingRequest.current = true;
-    preparationCancelled.current = false;
-    editorOperation.current = "preparing";
-    const externalBatch = exporting && externalSession?.mode === "batch";
-    const id = photo.id,
-      path = photo.rawPath,
-      recipe = recipeFor(photo, outputKind),
-      key = JSON.stringify(recipe),
-      high = quality;
-    setProcessing(true);
-    setProgress(
-      exporting ? "Preparing DNG export…" : "Processing enabled layers…",
-    );
-    setRawError("");
-    try {
-      const destination = exporting && !externalBatch
-        ? externalSession?.mode === "single"
-          ? externalSession.output
-          : outputKind === "linear-rgb"
-          ? await exportLinearDestination(photo.name)
-          : await exportDestination(photo.name)
-        : undefined;
-      if (exporting && !externalBatch && !destination) return;
-      if (exporting) {
-        await flushBeforeExport(photo);
-      }
-      editorOperation.current = "editor";
-      await ensureDenoiseModels([recipe], {
-        scope: "editor",
-        isCancelled: () => preparationCancelled.current,
-        onDownload: reportModelDownload,
-      });
-      editorOperation.current = externalBatch ? "external" : null;
-      if (externalBatch) {
-        setProgress("Processing Darktable batch…");
-        const result = await runExternalBatch(externalSession.request!, recipe);
-        await finishSavedExternal(result.complete ? 0 : 3);
-        return;
-      }
-      setProgress(exporting ? "Exporting DNG…" : "Processing enabled layers…");
-      const result = await processRaw(
-        path,
-        recipe,
-        high,
-        destination ?? undefined,
-        outputKind,
-        previewDimension,
-      );
-       if (exporting) {
-          setNotice(`DNG exported: ${result.output}`);
-          if (externalSession?.mode === "single") await finishSavedExternal(0);
-       }
-      else {
-        setPhotos((ps) =>
-          ps.map((p) =>
-            p.id === id
-              ? {
-                  ...p,
-                   dirty: JSON.stringify(recipeFor(p, outputKind)) !== key
-                     || Boolean(result.sourceVersion && rawViewRef.current?.sourceVersion
-                       && result.sourceVersion !== rawViewRef.current.sourceVersion),
-                   processed: {
-                     url: `data:image/png;base64,${result.png}`,
-                     before: `data:image/png;base64,${result.before}`,
-                      key,
-                      inferenceKey: key,
-                     high,
-                     resultId: result.resultId ?? "",
-                     sourceVersion: result.sourceVersion,
-                   },
-                 }
-               : p,
-          ),
-        );
-        setNotice(
-          "Processing complete. Before / After compares original and processed RAW.",
-        );
-      }
-    } catch (error) {
-      setRawError(String(error));
-      setNotice(String(error));
-    } finally {
-      processingRequest.current = false;
-      editorOperation.current = null;
-      setProcessing(false);
-      setProgress("");
-    }
-  }
   function restoreHistory(redo = false) {
     if (closing.current || processing || editLocked) return;
     const h = history.current.get(photo.id);
@@ -917,14 +783,7 @@ function App() {
                     {processing && (
                       <button
                         className="subtle"
-                        onClick={() => {
-                          preparationCancelled.current = true;
-                          setProgress("Cancelling at the next checkpoint…");
-                          if (editorOperation.current === "preparing") return;
-                          void cancelProcessing(editorOperation.current).catch((error) =>
-                            setNotice(String(error)),
-                          );
-                        }}
+                        onClick={cancel}
                       >
                         Cancel
                       </button>
