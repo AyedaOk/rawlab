@@ -13,12 +13,13 @@ function nativeBridge(paths: string[]) {
         if (command === 'external_session' || command === 'supersede_previews') return null;
         if (command === 'plugin:app|version') return '0.1.0';
         if (command === 'raw_source_version') return 'v1';
-        if (command === 'processing_models') return { models: { denoise: [{ id: 'hf:rawdenoise-okeinla', name: 'Okeinla', available: true }], sharpen: [], provider: 'cpu' } };
+        if (command === 'processing_models') return { models: { denoise: [{ id: 'hf:rawdenoise-okeinla-v1.1', name: 'Okeinla 1.1', available: true }], sharpen: [], provider: 'cpu' } };
         if (command === 'render_raw_preview') return { version: 1, width: 2, height: 2, png, quality: args.highQuality ? 'high' : 'fast', metadata: { rawWidth: 2, rawHeight: 2 } };
         if (command === 'process_raw') return { version: 1, width: 2, height: 2, png, before: png, resultId: 'result-1', output: args.output, quality: 'fast', sourceVersion: 'v1', metadata: {} };
         if (command === 'render_processed') return { version: 1, width: 2, height: 2, png, before: png, quality: 'fast', sourceVersion: 'v1', metadata: {} };
         if (command === 'desktop_control') {
           const request = args.request;
+          if (request.operation === window.failSave && request.path === '/photos/b.ARW') throw new Error('disk full');
           if (request.operation === 'library_list') return { paths };
           if (request.operation === 'preset_list') return { names: [] };
           if (request.operation === 'batch_status') return { snapshot: null, jobs: [], completed: 0, remaining: 0 };
@@ -63,6 +64,42 @@ test('removes library photographs with Delete and the context menu', async ({ pa
   await expect(page.locator('.empty-state')).toHaveText('Import pictures or a folder to begin.');
 });
 
+for (const operation of ['recipe_save', 'library_metadata_save']) {
+  test(`failed ${operation} keeps the whole selection until retry and removal`, async ({ page }) => {
+    const paths = ['/photos/a.ARW', '/photos/b.ARW'];
+    await page.addInitScript(nativeBridge(paths));
+    await page.goto('/');
+    const second = page.getByRole('button', { name: 'Select b.ARW' });
+    await second.dblclick();
+    await page.evaluate(op => { (window as any).failSave = op; }, operation);
+    if (operation === 'recipe_save') {
+      await page.getByRole('slider', { name: 'Blend with denoised' }).fill('41');
+    } else {
+      await page.getByRole('button', { name: 'Rate 3 stars' }).click();
+    }
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await page.getByRole('button', { name: 'Select a.ARW' }).click();
+    await second.click({ modifiers: ['Control'] });
+    await page.keyboard.press('Delete');
+    await expect(page.getByText(/Could not remove photos/)).toBeVisible();
+    await expect(page.locator('.photo-card.selected')).toHaveCount(2);
+    for (const path of paths) expect(await removeCalls(page, path)).toBe(false);
+
+    await page.evaluate(() => { (window as any).failSave = null; });
+    const retry = page.getByRole('button', { name: 'Retry save' });
+    await retry.click();
+    await expect(retry).toBeHidden();
+    const attempts = await page.evaluate(op => (window as any).__libraryCalls
+      .map((call: any) => call.args?.request)
+      .filter((request: any) => request?.operation === op && request.path === '/photos/b.ARW'), operation);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toEqual(attempts[0]);
+    await page.keyboard.press('Delete');
+    await expect(page.locator('.photo-card')).toHaveCount(0);
+    for (const path of paths) expect(await removeCalls(page, path)).toBe(true);
+  });
+}
+
 test('header shows the application version instead of the design label', async ({ page }) => {
   await page.addInitScript(nativeBridge([]));
   await page.goto('/');
@@ -82,7 +119,7 @@ test('local mask layers inherit the default denoise model', async ({ page }) => 
   await expect.poll(() => page.evaluate(() => {
     const call = (window as any).__libraryCalls.filter((entry: any) => entry.command === 'process_raw').at(-1);
     return call?.args.recipe.layers[1]?.modelId;
-  })).toBe('hf:rawdenoise-okeinla');
+  })).toBe('hf:rawdenoise-okeinla-v1.1');
 });
 
 test('a failed recipe load no longer blocks closing', async ({ page }) => {

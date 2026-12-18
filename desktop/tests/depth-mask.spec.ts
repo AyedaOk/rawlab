@@ -11,7 +11,7 @@ async function nativeDepth(page: Page) {
       __TAURI_INTERNALS__:{invoke:async (command:string,args:any) => {
         if(command === 'external_session' || command === 'supersede_previews') return null;
         if(command === 'raw_source_version') return 'test-source';
-        if(command === 'processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Denoise',available:true}],
+        if(command === 'processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Denoise',available:true}],
           sharpen:[],depth:[{id:'small',name:'Depth Anything V2 Small',available:true}],activeDepthModelId:'small',provider:'cpu'}};
         if(command === 'render_raw_preview' || command === 'render_processed') return preview;
         if(command === 'process_raw') {

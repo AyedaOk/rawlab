@@ -97,6 +97,7 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
   }
   if(operation=="catalog" || operation=="model_download")
   {
+    if(QFileInfo::exists(request["cancelPath"].toString())) throw std::runtime_error{"Download cancelled"};
     ModelDownloader downloader;QEventLoop loop;QJsonArray entries;QString error;
     QObject::connect(&downloader,&ModelDownloader::catalogModelFound,&loop,[&](QString id,QString name,QString version,QString task,QString adapter,bool installed){entries.push_back(QJsonObject{{"id",id},{"name",name},{"version",version},{"task",task},{"adapter",adapter},{"installed",installed}});});
     bool installed = false;
@@ -115,7 +116,7 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
   {
     PictureLibraryStore store;QStringList paths;for(const auto &p:request["paths"].toArray())paths.push_back(p.toString());
     if(operation=="library_add")store.addFiles(paths);
-    if(operation=="library_remove"){for(const auto &path:paths){PictureRecipeStore{}.remove(path);store.removeMetadata(path);}store.removeFiles(paths);}
+    if(operation=="library_remove")store.removeFiles(paths);
     return {{"paths",QJsonArray::fromStringList(store.files())}};
   }
   if(operation == "library_metadata" || operation == "library_metadata_save")

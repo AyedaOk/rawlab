@@ -10,7 +10,7 @@ test('the latest active photograph owns the visible preview', async ({page}) => 
       __resolveActive:(path:string) => active.get(path)?.({version:1,width:100,height:80,sourceWidth:6000,sourceHeight:4000,png:`${png}${path.endsWith('b.ARW')?'B':'A'}`,quality:'high',metadata:{model:path,rawWidth:6000,rawHeight:4000}}),
       __TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
         if(command==='external_session'||command==='supersede_previews') return null;
-       if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}],sharpen:[],provider:'cpu'}};
+       if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
         if(command==='render_raw_preview') {
           calls.push(structuredClone(args));
           if(args.background) return {version:1,width:100,height:80,sourceWidth:6000,sourceHeight:4000,png,quality:'fast',metadata:{model:args.path,rawWidth:6000,rawHeight:4000}};
@@ -52,7 +52,7 @@ test('quality changes issue one source request and reuse processed derivatives',
       __TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
       if(command==='external_session'||command==='supersede_previews') return null;
       calls.push({command,args:structuredClone(args)});
-      if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}],sharpen:[],provider:'cpu'}};
+      if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
       if(command==='raw_source_version') return sourceVersion;
       if(command==='render_raw_preview') return {version:1,width:100,height:80,sourceWidth:6000,sourceHeight:4000,sourceVersion,png,quality:args.highQuality?'high':'fast',metadata:{rawWidth:6000,rawHeight:4000}};
       if(command==='process_raw') return {version:1,width:100,height:80,sourceWidth:6000,sourceHeight:4000,sourceVersion:'v1',resultId:'result-1',png,before:png,quality:'high',metadata:{rawWidth:6000,rawHeight:4000}};
@@ -151,11 +151,12 @@ test('Normal sharpening starts automatically and keeps the detail tile during st
         calls.push({command,args:structuredClone(args)});
         if(command==='external_session'||command==='supersede_previews') return null;
         if(command==='raw_source_version') return 'v1';
-        if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}],sharpen:[],provider:'cpu'}};
+        if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
         if(command==='process_raw'&&args.operation!=='recompose') return {...image,resultId:`r${++results}`,quality:args.highQuality?'high':'fast'};
         if(command==='process_raw'&&args.operation==='recompose') {
           if(failOverview) {failOverview=false;throw new Error('Preview cache expired');}
           if(delayOverview) await new Promise<void>(resolve=>{finishOverview=resolve;});
+          return {...image,png:`${png}#draft-${args.recipe.layers[0].blend}`,quality:args.highQuality?'high':'fast'};
         }
         if(command==='render_raw_preview'||command==='render_processed'||command==='process_raw') return {...image,quality:args.highQuality?'high':'fast'};
         if(command==='render_raw_detail') {
@@ -239,6 +240,43 @@ test('Normal sharpening starts automatically and keeps the detail tile during st
   await expect(status).toContainText('Changes pending');
   await update.click();
   await expect(status).toHaveCount(0);
+
+  await page.getByRole('switch',{name:'High Quality'}).click();
+  await page.getByLabel('Blend mode').selectOption('smart');
+  await expect(status).toHaveCount(0);
+  const blend = page.getByRole('slider',{name:'Blend with denoised'});
+  const requests = () => page.evaluate(() => (window as any).__sharpCalls.filter((c:any) =>
+    ['process_raw','render_processed','render_raw_detail'].includes(c.command)));
+  const reset = () => page.evaluate(() => { (window as any).__sharpCalls.length = 0; });
+  await reset();
+  const box = (await blend.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect.poll(requests).toMatchObject([{command:'process_raw',args:{operation:'recompose',highQuality:false}}]);
+  await expect(page.locator('.main-photo')).toHaveAttribute('src',/#draft-/);
+  expect((await requests())[0].args.previewSize).toBeLessThanOrEqual(1024);
+  await expect(page.locator('.detail-tile')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(status).toHaveCount(0);
+  await expect(page.locator('.detail-tile')).toHaveCount(1);
+  expect((await requests()).slice(1)).toMatchObject([
+    {command:'render_raw_detail',args:{highQuality:true}},
+    {command:'render_processed',args:{highQuality:true}},
+  ]);
+  await reset();
+  await blend.press('ArrowRight');
+  await expect.poll(async () => (await requests()).at(-1)).toMatchObject({command:'render_processed',args:{highQuality:true}});
+  await reset();
+  await page.evaluate(() => (window as any).__delayOverview());
+  await blend.dispatchEvent('pointerdown',{button:0});
+  await blend.fill('25');
+  await expect.poll(requests).toMatchObject([{command:'process_raw',args:{operation:'recompose'}}]);
+  await blend.dispatchEvent('pointercancel');
+  await expect.poll(async () => (await requests()).at(-1)).toMatchObject({command:'render_processed',args:{highQuality:true}});
+  await expect(status).toHaveCount(0);
+  await page.evaluate(() => (window as any).__finishOverview());
+  await expect(page.locator('.main-photo')).not.toHaveAttribute('src',/#draft-/);
+  await expect(page.locator('.detail-tile')).toHaveCount(1);
 });
 
 test('wheel zoom uses oriented source dimensions and requests a bounded detail region', async ({page}) => {
@@ -287,7 +325,7 @@ test('comparison uses matching geometry while editing corrected masks and refres
     const image = {version:1,width:100,height:80,sourceWidth:6000,sourceHeight:4000,sourceVersion:'v1',metadata};
     Object.assign(window,{isTauri:true,__geometry:state,__TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
       if(command==='external_session'||command==='supersede_previews') return null;
-      if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}],sharpen:[],provider:'cpu'}};
+      if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
       if(command==='render_raw_preview') return {...image,png:`${png}#unwarped-before`,quality:args.highQuality?'high':'fast'};
       if(command==='process_raw'||command==='render_processed'||command==='render_raw_detail') {
         if(state.hold) await new Promise<void>(resolve => { finish = resolve; });

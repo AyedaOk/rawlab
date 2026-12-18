@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BatchQueueStore.h"
+#include "RecipeAdapter.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -21,19 +22,23 @@ inline void saveBatchRecipeSnapshots(const BatchQueue &queue, const QJsonArray &
     throw std::runtime_error{"Cannot save per-photo batch recipes"};
 }
 
-inline QJsonObject loadBatchRecipeSnapshot(const BatchQueue &queue, const QString &source,
-                                           const QJsonObject &legacyRecipe)
+inline QJsonObject loadBatchRecipeSnapshots(const BatchQueue &queue)
 {
   QFile file{batchRecipeSnapshotPath(queue)};
   if(!file.exists())
   {
     if(queue.requiresRecipes) throw std::runtime_error{"Required batch recipes are missing"};
-    return legacyRecipe;
+    const auto legacyRecipe = fromQtRecipe(queue.recipe);
+    QJsonObject snapshots;
+    for(const auto &job : queue.jobs) snapshots.insert(job.source, legacyRecipe);
+    return snapshots;
   }
   if(!file.open(QIODevice::ReadOnly)) throw std::runtime_error{"Cannot read per-photo batch recipes"};
   const auto document = QJsonDocument::fromJson(file.readAll());
+  if(!document.isObject()) throw std::runtime_error{"Invalid per-photo batch recipes"};
   const auto snapshots = document.object();
-  const auto value = snapshots.value(source);
-  if(!value.isObject()) throw std::runtime_error{"Missing recipe snapshot for batch photograph"};
-  return value.toObject();
+  for(const auto &job : queue.jobs)
+    if(!snapshots.value(job.source).isObject())
+      throw std::runtime_error{"Missing recipe snapshot for batch photograph"};
+  return snapshots;
 }

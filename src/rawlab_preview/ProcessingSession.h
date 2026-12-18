@@ -1,5 +1,6 @@
 #pragma once
 #include "ApplicationSettings.h"
+#include "ProcessingCache.h"
 #include "RecipeAdapter.h"
 #include "rawlab/raw/LibRawDecoder.h"
 #include "rawlab/raw/BayerProcessing.h"
@@ -40,6 +41,8 @@
 class ProcessingSession
 {
   friend struct ProcessingSessionTest;
+  ProcessingModelCache<> sessions_;
+  ProcessingCacheBudget budget_ = ProcessingCacheBudget::forMemory(0);
   QString sourceKey_;
   std::shared_ptr<rawlab::raw::RawImage> source_;
   std::deque<std::pair<QString, std::shared_ptr<rawlab::raw::RawImage>>> sources_;
@@ -85,6 +88,29 @@ class ProcessingSession
 #endif
     return identity;
   }
+  static QString executionKey(const ApplicationSettingsData &settings)
+  {
+    return settings.onnxProvider + ':' + QString::number(settings.onnxDeviceId) + ':'
+      + (settings.onnxRuntimeLibrary.isEmpty() ? QString{} : fingerprint(settings.onnxRuntimeLibrary));
+  }
+  static QString modelKey(const auto &model, const QString &execution)
+  {
+    QString key = model.id + ':' + model.adapter + ':' + model.version + ':' + fingerprint(model.path);
+    for(const auto &suffix : {QStringLiteral("_data"), QStringLiteral(".data")})
+      if(QFileInfo::exists(model.path + suffix)) key += ':' + fingerprint(model.path + suffix);
+    return key + ':' + execution;
+  }
+  static SharpenModelDefinition sharpenModel(const ApplicationSettingsData &settings, const QJsonObject &recipe)
+  {
+    const QString id = recipe["sharpenModelId"].toString();
+    for(const auto &model : settings.sharpenModels)
+      if(id.isEmpty() || model.id == id)
+      {
+        if(QFileInfo{model.path}.isFile()) return model;
+        break;
+      }
+    throw std::runtime_error{"Selected AI sharpening model is missing"};
+  }
   void touchCache(const QString &key)
   {
     std::erase(cacheOrder_, key);
@@ -92,14 +118,17 @@ class ProcessingSession
   }
   void cacheImage(const QString &key, std::shared_ptr<rawlab::raw::RawImage> image, bool cheap = false)
   {
-    constexpr std::size_t maxCacheBytes = 512ULL * 1024ULL * 1024ULL;
     if(const auto existing = cache_.find(key); existing != cache_.end())
       cacheBytes_ -= existing->second->samples().size() * sizeof(float);
     cacheBytes_ += image->samples().size() * sizeof(float);
     cache_[key] = std::move(image);
     if(cheap) cheapCache_.insert(key); else cheapCache_.erase(key);
     touchCache(key);
-    while(cache_.size() > 1 && cacheBytes_ > maxCacheBytes)
+    trimImages(key);
+  }
+  void trimImages(const QString &key)
+  {
+    while(cache_.size() > 1 && cacheBytes_ > budget_.cfa)
     {
       const auto evictable = [&](const QString &candidate) {
         return candidate != key && cache_.at(candidate).use_count() == 1;
@@ -107,8 +136,10 @@ class ProcessingSession
       auto victim = std::find_if(cacheOrder_.begin(), cacheOrder_.end(), [&](const auto &candidate) {
         return cheapCache_.contains(candidate) && evictable(candidate);
       });
-      if(victim == cacheOrder_.end()) victim = std::find_if(cacheOrder_.begin(), cacheOrder_.end(), evictable);
-      // ponytail: in-use CFA may temporarily exceed the budget; trim on the next insertion.
+      // A draft must not evict model output needed for the final render.
+      if(victim == cacheOrder_.end() && !cheapCache_.contains(key))
+        victim = std::find_if(cacheOrder_.begin(), cacheOrder_.end(), evictable);
+      // In-use CFA may temporarily exceed the budget; trim on the next insertion or photo switch.
       if(victim == cacheOrder_.end()) break;
       const QString oldest = *victim;
       cacheOrder_.erase(victim);
@@ -142,13 +173,30 @@ class ProcessingSession
         region.width(), samples.begin() + static_cast<std::size_t>(y) * region.width());
     return std::make_shared<rawlab::raw::RawImage>(region.width(), region.height(), std::move(samples), std::move(metadata));
   }
+  std::shared_ptr<rawlab::raw::RawImage> smartBase(const QString &denoiseKey,
+    const rawlab::raw::RawImage &original, const rawlab::raw::RawImage &denoised)
+  {
+    const QString key = denoiseKey + ":smart";
+    if(!cache_.contains(key))
+      cacheImage(key, std::make_shared<rawlab::raw::RawImage>(rawlab::raw::smartBlendBase(original, denoised)), true);
+    else touchCache(key);
+    return cache_.at(key);
+  }
   void cachePreview(const QString &key, const std::shared_ptr<rawlab::image::LinearRawPreview> &preview)
   {
+    if(const auto existing = previewCache_.find(key); existing != previewCache_.end())
+    {
+      previewCacheBytes_ -= existing->second->pixels.size() * sizeof(float);
+      std::erase(previewCacheOrder_, key);
+    }
     previewCacheBytes_ += preview->pixels.size() * sizeof(float);
     previewCache_[key] = preview;
     previewCacheOrder_.push_back(key);
-    constexpr std::size_t maxPreviewCacheBytes = 512ULL * 1024ULL * 1024ULL;
-    while(previewCache_.size() > 3 && previewCacheBytes_ > maxPreviewCacheBytes)
+    trimPreviews();
+  }
+  void trimPreviews()
+  {
+    while(previewCacheBytes_ > budget_.preview)
     {
       const QString oldest = previewCacheOrder_.front();
       previewCacheOrder_.pop_front();
@@ -156,6 +204,16 @@ class ProcessingSession
       if(entry == previewCache_.end()) continue;
       previewCacheBytes_ -= entry->second->pixels.size() * sizeof(float);
       previewCache_.erase(entry);
+    }
+  }
+  void trimProcessed()
+  {
+    std::size_t bytes = 0;
+    for(const auto &entry : processed_) bytes += entry.image->samples().size() * sizeof(float);
+    while(processed_.size() > 1 && (processed_.size() > 2 || bytes > budget_.processed))
+    {
+      bytes -= processed_.front().image->samples().size() * sizeof(float);
+      processed_.pop_front();
     }
   }
   std::shared_ptr<rawlab::image::LinearRawPreview> previewEndpoint(
@@ -185,6 +243,10 @@ public:
     if(key != sourceKey_ || !source_)
     {
       segmenter_.reset();
+      budget_ = ProcessingCacheBudget::forMemory(availableProcessingMemory());
+      trimImages({});
+      trimPreviews();
+      trimProcessed();
       const auto hit = std::find_if(sources_.begin(), sources_.end(), [&](const auto &entry) { return entry.first == key; });
       auto decoded = hit == sources_.end()
         ? std::make_shared<rawlab::raw::RawImage>(rawlab::raw::LibRawDecoder{}.decodeRawImage(path.toStdString())) : hit->second;
@@ -194,7 +256,7 @@ public:
       sources_.emplace_back(key, source_);
       std::size_t bytes = 0;
       for(const auto &entry : sources_) bytes += entry.second->samples().size() * sizeof(float);
-      while(sources_.size() > 1 && (sources_.size() > 2 || bytes > 256ULL * 1024ULL * 1024ULL))
+      while(sources_.size() > 1 && (sources_.size() > 2 || bytes > budget_.source))
       {
         bytes -= sources_.front().second->samples().size() * sizeof(float);
         sources_.pop_front();
@@ -211,7 +273,7 @@ public:
       QCryptographicHash::Sha256).toHex());
     std::erase_if(processed_, [&id](const auto &entry) { return entry.id == id; });
     processed_.push_back({id, capturedSourceKey, image});
-    while(processed_.size() > 2) processed_.pop_front();
+    trimProcessed();
     return id;
   }
   std::shared_ptr<rawlab::raw::RawImage> processed(const QString &path, const QString &resultId = {})
@@ -238,12 +300,6 @@ public:
       return *previewEndpoint(QStringLiteral("result:") + resultId, fallback, size, quality);
     };
     const auto layers = recipe["layers"].toArray();
-    for(const auto &entry : layers)
-      if(entry.toObject()["enabled"].toBool(true) && entry.toObject()["blendMode"].toString() == "smart")
-      {
-        const auto composed = process(path, recipe, [&](int, int) { if(checkCancelled) checkCancelled(); }, {}, false);
-        return rawlab::image::renderLinearRawPreview(*composed, size, quality);
-      }
     if(layers.size() > 1)
     {
       QJsonObject globalRecipe = recipe;
@@ -283,9 +339,8 @@ public:
     const auto model = ApplicationSettingsStore::modelById(settings, global["modelId"].toString());
     if(model.path.isEmpty() || !QFileInfo{model.path}.isFile())
       throw std::runtime_error{"Selected denoise model is missing; press Update after configuring it"};
-    const QString execution = settings.onnxProvider + ':' + QString::number(settings.onnxDeviceId)
-      + ':' + settings.onnxRuntimeLibrary;
-    const QString denoiseKey = sourceKey_ + ':' + fingerprint(model.path) + ':' + model.adapter + ':' + execution;
+    const QString execution = executionKey(settings);
+    const QString denoiseKey = sourceKey_ + ':' + modelKey(model, execution);
     const auto denoised = cache_.find(denoiseKey);
     if(denoised == cache_.end())
       throw std::runtime_error{"Denoising cache expired; press Update to process again"};
@@ -304,30 +359,13 @@ public:
     std::shared_ptr<rawlab::image::LinearRawPreview> sharpenedPreview;
     if(mode != "Off")
     {
-      QString sharpenPath;
-      if(mode == "AI")
-      {
-        const QString sharpenId = recipe["sharpenModelId"].toString();
-        if(sharpenId.isEmpty() && !settings.sharpenModels.isEmpty()) sharpenPath = settings.sharpenModels.front().path;
-        else for(const auto &candidate : settings.sharpenModels) if(candidate.id == sharpenId) sharpenPath = candidate.path;
-      }
-      const QString sharpenKey = denoiseKey + ':' + mode + ':'
-        + (sharpenPath.isEmpty() ? QStringLiteral("normal") : fingerprint(sharpenPath));
+      const auto sharpen = mode == "AI" ? sharpenModel(settings, recipe) : SharpenModelDefinition{};
+      const QString sharpenIdentity = mode == "AI" ? modelKey(sharpen, execution) : QStringLiteral("normal");
+      const QString sharpenKey = denoiseKey + ':' + mode + ':' + sharpenIdentity;
       if(mode == "Normal" && !cache_.contains(sharpenKey))
         cacheImage(sharpenKey, std::make_shared<rawlab::raw::RawImage>(
           rawlab::pipeline::RawProcessingPipeline{}.runNormalSharpen(*denoisedImage, 1.0f,
             [&](int, int) { if(checkCancelled) checkCancelled(); })), true);
-      if(mode == "AI" && !cache_.contains(sharpenKey))
-      {
-        if(sharpenPath.isEmpty() || !QFileInfo{sharpenPath}.isFile())
-          throw std::runtime_error{"Selected AI sharpening model is missing"};
-        rawlab::ai::OnnxSession session{sharpenPath.toStdString(), {settings.onnxProvider.toStdString(),
-          settings.onnxDeviceId, settings.onnxRuntimeLibrary.toStdString()}};
-        cacheImage(sharpenKey, std::make_shared<rawlab::raw::RawImage>(
-          rawlab::ai::RawForgeAdapter{}.run(*denoisedImage, session,
-            original->metadata().iso.value_or(100.0), false,
-            [&](int, int) { if(checkCancelled) checkCancelled(); })));
-      }
       const auto sharpened = cache_.find(sharpenKey);
       if(sharpened == cache_.end())
         throw std::runtime_error{"Sharpening cache expired; press Update to process again"};
@@ -343,12 +381,23 @@ public:
     };
     const float strength = fraction(global["strength"], 30.0);
     const float blend = fraction(global["blend"], 100.0);
+    const QString blendMode = global["blendMode"].toString("original");
+    if(blendMode != "original" && blendMode != "smart") throw std::runtime_error{"Unknown blend mode"};
+    std::shared_ptr<rawlab::image::LinearRawPreview> smartPreview;
+    if(blendMode == "smart" && blend > 0 && blend < 1)
+    {
+      const auto base = smartBase(denoiseKey, *original, *denoisedImage);
+      if(checkCancelled) checkCancelled();
+      smartPreview = previewEndpoint(QStringLiteral("smart:") + denoiseKey, *base, size, quality);
+    }
+    const float cleanup = rawlab::raw::smartCleanupAmount(blend);
     for(std::size_t index = 0; index < result.pixels.size(); ++index)
     {
       float value = denoisedPreview->pixels[index];
       if(sharpenedPreview) value += (sharpenedPreview->pixels[index] - value) * strength;
-      result.pixels[index] = originalPreview->pixels[index]
-        + (value - originalPreview->pixels[index]) * blend;
+      float base = originalPreview->pixels[index];
+      if(smartPreview) base += (smartPreview->pixels[index] - base) * cleanup;
+      result.pixels[index] = base + (value - base) * blend;
     }
     return result;
   }
@@ -371,9 +420,9 @@ public:
       + ':' + QString::number(static_cast<int>(quality));
     const auto settings = ApplicationSettingsStore{}.load();
     // Include model versions and execution settings so replacing a model cannot reuse old detail.
-    QString execution = settings.onnxProvider + ':' + QString::number(settings.onnxDeviceId) + ':' + settings.onnxRuntimeLibrary;
-    for(const auto &model : settings.denoiseModels) execution += ':' + model.id + ':' + model.adapter + ':' + fingerprint(model.path);
-    for(const auto &model : settings.sharpenModels) execution += ':' + model.id + ':' + fingerprint(model.path);
+    QString execution = executionKey(settings);
+    for(const auto &model : settings.denoiseModels) execution += ':' + modelKey(model, {});
+    for(const auto &model : settings.sharpenModels) execution += ':' + modelKey(model, {});
     rawlab::image::LinearRawPreview result{region.width(), region.height(),
       std::vector<float>(static_cast<std::size_t>(region.width()) * region.height() * 3), geometry};
     std::map<int, rawlab::pipeline::Mask> masks;
@@ -530,12 +579,13 @@ public:
     const QString id = global["modelId"].toString();
     const auto model = ApplicationSettingsStore::modelById(settings, id);
     if(model.path.isEmpty() || !QFileInfo{model.path}.isFile()) throw std::runtime_error{"Selected denoise model is missing. Configure or install it in RawLab Preferences."};
-    const QString execution = settings.onnxProvider + ':' + QString::number(settings.onnxDeviceId) + ':' + settings.onnxRuntimeLibrary;
-    const QString key = sourceKey_ + ':' + fingerprint(model.path) + ':' + model.adapter + ':' + execution;
+    const QString execution = executionKey(settings);
+    const QString sessionKey = modelKey(model, execution);
+    const QString key = sourceKey_ + ':' + sessionKey;
      if(!cache_.contains(key))
      {
        if(!allowInference) throw std::runtime_error{"Preview cache expired; press Update to process again"};
-      rawlab::ai::OnnxSession session{model.path.toStdString(), {settings.onnxProvider.toStdString(), settings.onnxDeviceId, settings.onnxRuntimeLibrary.toStdString()}};
+      auto &session = sessions_.get(sessionKey, model.path, settings);
       auto denoised = model.adapter == "rawforge-rgb-v1"
          ? rawlab::ai::RawForgeAdapter{}.run(*original, session, original->metadata().iso.value_or(100.0), true,
               [&](int done, int total) { if(stageProgress) stageProgress("Denoising", done, total); else if(progress) progress(done, total); })
@@ -555,16 +605,10 @@ public:
     };
     if(mode != "Off")
     {
-      QString sharpenPath;
-      if(mode == "AI")
-      {
-        const QString sharpenId = recipe["sharpenModelId"].toString();
-        if(sharpenId.isEmpty() && !settings.sharpenModels.isEmpty()) sharpenPath = settings.sharpenModels.front().path;
-        else for(const auto &m : settings.sharpenModels) if(m.id == sharpenId) sharpenPath = m.path;
-        if(sharpenPath.isEmpty() || !QFileInfo{sharpenPath}.isFile()) throw std::runtime_error{"Selected AI sharpening model is missing"};
-      }
-      else if(mode != "Normal") throw std::runtime_error{"Unknown sharpening mode"};
-      const QString sharpenKey = key + ':' + mode + ':' + (sharpenPath.isEmpty() ? "normal" : fingerprint(sharpenPath));
+      if(mode != "AI" && mode != "Normal") throw std::runtime_error{"Unknown sharpening mode"};
+      const auto sharpen = mode == "AI" ? sharpenModel(settings, recipe) : SharpenModelDefinition{};
+      const QString sharpenIdentity = mode == "AI" ? modelKey(sharpen, execution) : QStringLiteral("normal");
+      const QString sharpenKey = key + ':' + mode + ':' + sharpenIdentity;
        if(!cache_.contains(sharpenKey))
        {
           if(!allowInference && rawRegion.isNull() && mode != "Normal") throw std::runtime_error{"Sharpening cache expired; press Update to process again"};
@@ -573,7 +617,7 @@ public:
               [&](int done, int total) { if(stageProgress) stageProgress("Sharpening", done, total); else if(progress) progress(done, total); });
         else
         {
-          rawlab::ai::OnnxSession session{sharpenPath.toStdString(), {settings.onnxProvider.toStdString(), settings.onnxDeviceId, settings.onnxRuntimeLibrary.toStdString()}};
+          auto &session = sessions_.get(sharpenIdentity, sharpen.path, settings);
            sharpened = rawlab::ai::RawForgeAdapter{}.run(*denoised, session, original->metadata().iso.value_or(100.0), false,
               [&](int done, int total) { if(stageProgress) stageProgress("Sharpening", done, total); else if(progress) progress(done, total); });
         }
@@ -587,15 +631,10 @@ public:
     const float blend = unit(global["blend"], 100);
     const QString blendMode = global["blendMode"].toString("original");
     if(blendMode != "original" && blendMode != "smart") throw std::runtime_error{"Unknown blend mode"};
-    auto base = originalRegion;
+    std::shared_ptr<rawlab::raw::RawImage> base;
     if(blendMode == "smart" && blend > 0 && blend < 1)
-    {
-      const QString mildKey = sourceKey_ + ":mild:" + QString::number(blend, 'g', 9);
-      if(!cache_.contains(mildKey))
-        cacheImage(mildKey, std::make_shared<rawlab::raw::RawImage>(rawlab::raw::mildRawDenoise(*original, blend)), true);
-      else touchCache(mildKey);
-      base = crop(cache_.at(mildKey), rawRegion);
-    }
-    return std::make_shared<rawlab::raw::RawImage>(rawlab::raw::blendWithOriginal(*base, *processed, blend));
+      base = crop(smartBase(key, *original, *denoised), rawRegion);
+    return std::make_shared<rawlab::raw::RawImage>(
+      rawlab::raw::blendWithOriginal(*originalRegion, *processed, blend, base.get()));
   }
 };

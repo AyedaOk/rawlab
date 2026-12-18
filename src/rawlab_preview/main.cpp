@@ -264,9 +264,9 @@ int main(int argc, char **argv)
            QLockFile batchLock{BatchQueueStore::directory() + "/queue.lock"};
            batchLock.setStaleLockTime(0);
            if(!batchLock.tryLock(0)) throw std::runtime_error{"Batch queue is open in another RawLab process"};
-           auto queue = loadVerifiedBatchQueue();
+            QJsonObject recipes;
+            auto queue = loadVerifiedBatchQueue(&recipes);
           if(!queue) throw std::runtime_error{"No recoverable batch exists"};
-           const auto legacyRecipe = fromQtRecipe(queue->recipe);
            int completed = queue->completed();
            const auto reportBatch = [&](const QString &stage, const int progress = -1, const int total = -1) {
              QJsonArray jobs;
@@ -297,7 +297,7 @@ int main(int argc, char **argv)
             try
             {
               const QString jobName = QFileInfo{job.source}.fileName();
-              const auto recipe = loadBatchRecipeSnapshot(*queue, job.source, legacyRecipe);
+               const auto recipe = recipes.value(job.source).toObject();
                const auto processedImage = session.process(job.source, recipe, [&checkCancelled, &reportBatch, &jobName](int done, int total) {
                   checkCancelled(); reportBatch(QStringLiteral("Processing %1").arg(jobName), done, total);
                 }, &queue->settings, true, [&checkCancelled, &reportBatch, &jobName](const QString &stage, int done, int total) {

@@ -27,69 +27,74 @@ float siteBlack(const RawMetadata &metadata, const int x, const int y)
 
 } // namespace
 
-RawImage mildRawDenoise(const RawImage &original, const float amount)
+RawImage smartBlendBase(const RawImage &original, const RawImage &denoised)
 {
-  if(!std::isfinite(amount) || amount < 0 || amount > 1)
-    throw std::invalid_argument{"Raw denoise amount must be between 0 and 1"};
-  if(amount == 0) return original;
+  if(original.width() != denoised.width() || original.height() != denoised.height())
+    throw std::invalid_argument{"Smart blend requires matching dimensions"};
+  const auto &metadata = original.metadata();
   int rx = 0, ry = 0;
-  if(!redOrigin(original.metadata().cfa, rx, ry))
-    throw std::invalid_argument{"Smart blend requires Bayer CFA"};
-  auto output = original.samples();
-  auto area = original.metadata().activeArea;
-  if(area.width <= 0 || area.height <= 0) area = {0, 0, original.width(), original.height()};
-  if(area.left < 0 || area.top < 0 || area.width > original.width() || area.height > original.height()
-     || area.left > original.width()-area.width || area.top > original.height()-area.height)
+  if(!redOrigin(metadata.cfa, rx, ry)) throw std::invalid_argument{"Smart blend requires Bayer CFA"};
+  const int width = original.width();
+  auto area = metadata.activeArea;
+  if(area.width <= 0 || area.height <= 0) area = {0, 0, width, original.height()};
+  if(area.left < 0 || area.top < 0 || area.width > width || area.height > original.height()
+     || area.left > width-area.width || area.top > original.height()-area.height)
     throw std::invalid_argument{"Invalid raw denoise active area"};
-  for(const float black : original.metadata().blackLevel)
-    if(!std::isfinite(black) || !std::isfinite(original.metadata().whiteLevel) || original.metadata().whiteLevel <= black)
-      throw std::invalid_argument{"Invalid raw denoise black/white levels"};
-  // Adapted from darktable rawdenoise.c and common/dwt.c, GPL-3.0-or-later,
-  // Copyright (C) 2011-2026 darktable developers: square-root, five-scale hat wavelets.
-  constexpr float noise[]{0.8002f, 0.2735f, 0.1202f, 0.0585f, 0.0291f};
-  for(int py = 0; py < 2; ++py) for(int px = 0; px < 2; ++px)
+
+  // Compare the removed signal in white-balanced units across Bayer sites.
+  std::array<float, 4> scale;
+  for(int y = 0; y < 2; ++y) for(int x = 0; x < 2; ++x)
   {
-    const int w = (area.width - px + 1) / 2, h = (area.height - py + 1) / 2;
-    if(w <= 0 || h <= 0) continue;
-    std::vector<float> plane(std::size_t(w) * h), temp(plane.size()), detail(plane.size(), 0);
-    for(int y = 0; y < h; ++y) for(int x = 0; x < w; ++x)
-    {
-      const int sx = area.left + 2*x + px, sy = area.top + 2*y + py;
-      if(!std::isfinite(original.sample(sx, sy))) throw std::invalid_argument{"Nonfinite raw denoise sample"};
-      plane[std::size_t(y)*w+x] = std::sqrt(std::max(0.0f, normalizeRawSample(
-        original.sample(sx, sy), siteBlack(original.metadata(), sx, sy), original.metadata().whiteLevel)));
-    }
-    const auto reflect = [](int p, int n) { return p < 0 ? -p : p >= n ? 2*(n-1)-p : p; };
-    for(int level = 0; level < 5; ++level)
-    {
-      const int dx = std::min(1 << level, w-1), dy = std::min(1 << level, h-1);
-      for(int y = 0; y < h; ++y) for(int x = 0; x < w; ++x)
-        temp[std::size_t(y)*w+x] = (2*plane[std::size_t(y)*w+x]
-          + plane[std::size_t(reflect(y-dy,h))*w+x] + plane[std::size_t(reflect(y+dy,h))*w+x]) * 0.25f;
-      // shortcut: fixed mild threshold; tune or estimate noise after camera/ISO comparisons.
-      const float threshold = 0.01f * amount * noise[level];
-      for(int y = 0; y < h; ++y) for(int x = 0; x < w; ++x)
-      {
-        const auto i = std::size_t(y)*w+x;
-        const float coarse = (2*temp[i] + temp[std::size_t(y)*w+reflect(x-dx,w)]
-          + temp[std::size_t(y)*w+reflect(x+dx,w)]) * 0.25f;
-        const float diff = plane[i] - coarse;
-        detail[i] += std::copysign(std::max(0.0f, std::abs(diff)-threshold), diff);
-        plane[i] = coarse;
-      }
-    }
-    for(int y = 0; y < h; ++y) for(int x = 0; x < w; ++x)
-    {
-      const int sx = area.left + 2*x + px, sy = area.top + 2*y + py;
-      const float black = siteBlack(original.metadata(), sx, sy);
-      const auto i = std::size_t(y)*w+x;
-      const float v = std::max(0.0f, plane[i] + detail[i]);
-      // Retain below-black samples and clipped sensor measurements exactly.
-      if(original.sample(sx, sy) > black && original.sample(sx, sy) < original.metadata().whiteLevel - 0.5f)
-        output[std::size_t(sy)*original.width()+sx] = denormalizeRawSample(v*v, black, original.metadata().whiteLevel);
-    }
+    const int channel = channelIndex(colorAt(metadata.cfa, x, y));
+    const float neutral = metadata.asShotNeutralValid ? metadata.asShotNeutral[channel] : 1.0f;
+    const float range = metadata.whiteLevel - siteBlack(metadata, x, y);
+    if(!std::isfinite(range) || range <= 0 || !std::isfinite(neutral) || neutral <= 0)
+      throw std::invalid_argument{"Invalid raw levels or white balance"};
+    scale[siteIndex(x,y)] = 1.0f / (range * neutral);
   }
-  return {original.width(), original.height(), std::move(output), original.metadata()};
+  const auto &raw = original.samples();
+  const auto &clean = denoised.samples();
+  auto output = raw;
+  const int right = area.left + area.width, bottom = area.top + area.height;
+  for(int y = area.top; y < bottom; ++y) for(int x = area.left; x < right; ++x)
+  {
+    const auto i = std::size_t(y)*width + x;
+    if(!std::isfinite(raw[i]) || !std::isfinite(clean[i])) throw std::invalid_argument{"Nonfinite raw sample"};
+    const float black = siteBlack(metadata, x, y);
+    if(raw[i] <= black || raw[i] >= metadata.whiteLevel - 0.5f) continue;
+
+    // A sliding 1:2:1 kernel gives R:G:B weights of 1:2:1 without 2x2 block seams.
+    float sum = 0, energy = 0, weights = 0;
+    for(int dy = -1; dy <= 1; ++dy) for(int dx = -1; dx <= 1; ++dx)
+    {
+      const int sx = x+dx, sy = y+dy;
+      if(sx < area.left || sx >= right || sy < area.top || sy >= bottom) continue;
+      const auto j = std::size_t(sy)*width + sx;
+      if(raw[j] <= siteBlack(metadata, sx, sy) || raw[j] >= metadata.whiteLevel - 0.5f) continue;
+      const float residual = (raw[j] - clean[j]) * scale[siteIndex(sx,sy)];
+      const float weight = (dx ? 1 : 2) * (dy ? 1 : 2);
+      sum += weight * residual;
+      energy += weight * residual * residual;
+      weights += weight;
+    }
+    const float gain = scale[siteIndex(x,y)];
+    const float luma = sum / weights;
+    const float chroma = (raw[i] - clean[i]) * gain - luma;
+    // Require structure at both distances on the same Bayer plane, relative to local noise.
+    float structure = 0;
+    for(const auto &[dx, dy] : {std::pair{1,0}, {-1,0}, {0,1}, {0,-1}})
+    {
+      if(x+4*dx < area.left || x+4*dx >= right || y+4*dy < area.top || y+4*dy >= bottom) continue;
+      const auto step = std::ptrdiff_t(dy)*width + dx;
+      const float nearDiff = clean[i+2*step] - clean[i];
+      const float farDiff = clean[i+4*step] - clean[i];
+      structure = std::max(structure, nearDiff * farDiff * gain * gain);
+    }
+    const float detail = structure / (structure + 4.0f * energy / weights + 1e-12f);
+    const float retained = (0.25f + 0.75f*detail)*luma + 0.35f*detail*chroma;
+    output[i] = std::clamp(clean[i] + retained/gain, black, metadata.whiteLevel);
+  }
+  return {width, original.height(), std::move(output), metadata};
 }
 
 float normalizeRawSample(const float rawValue, const float black, const float white)
@@ -190,20 +195,26 @@ std::vector<float> remosaicCamRgbToCfa(const RawImage &source,
 
 RawImage blendWithOriginal(const RawImage &original,
                            const RawImage &processed,
-                           const float processedAmount)
+                           const float processedAmount,
+                           const RawImage *smartBase)
 {
-  if(original.width() != processed.width() || original.height() != processed.height())
+  if(original.width() != processed.width() || original.height() != processed.height()
+     || (smartBase && (original.width() != smartBase->width() || original.height() != smartBase->height())))
   {
     throw std::invalid_argument{"Cannot blend RawImage values with different dimensions"};
   }
 
   const float alpha = std::clamp(processedAmount, 0.0f, 1.0f);
   const float invAlpha = 1.0f - alpha;
-
-  std::vector<float> samples(original.samples().size(), 0.0f);
+  const float cleanup = smartCleanupAmount(alpha);
+  const auto &source = original.samples();
+  const auto &target = processed.samples();
+  const float *smart = smartBase ? smartBase->samples().data() : nullptr;
+  std::vector<float> samples(source.size(), 0.0f);
   for(std::size_t i = 0; i < samples.size(); ++i)
   {
-    samples[i] = invAlpha * original.samples()[i] + alpha * processed.samples()[i];
+    const float base = smart ? (1.0f - cleanup) * source[i] + cleanup * smart[i] : source[i];
+    samples[i] = invAlpha * base + alpha * target[i];
   }
 
   return RawImage{original.width(), original.height(), std::move(samples), original.metadata()};

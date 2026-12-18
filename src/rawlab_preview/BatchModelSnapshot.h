@@ -31,6 +31,7 @@ inline QMap<QString, QString> selectedRecipeModels(const PictureRecipe &recipe, 
     if(denoiseIds.contains(model.id)) selected["denoise:" + model.id] = model.path;
   for(const auto &id : denoiseIds)
     if(!selected.contains("denoise:" + id)) throw std::runtime_error{"Selected denoise model is missing from the batch snapshot"};
+  if(recipe.desktopEdits["outputKind"].toString("cfa") != "linear-rgb") return selected;
   const bool usesAiSharpen = (recipe.globalEnabled && recipe.globalSharpenMode == SharpenMode::Ai)
     || std::any_of(recipe.layers.begin(), recipe.layers.end(),
                    [](const auto &layer) { return layer.enabled && layer.sharpenMode == SharpenMode::Ai; });
@@ -49,13 +50,12 @@ inline QMap<QString, QString> selectedRecipeModels(const PictureRecipe &recipe, 
   return selected;
 }
 
-inline QMap<QString, QString> selectedBatchModels(const BatchQueue &queue)
+inline QMap<QString, QString> selectedBatchModels(const BatchQueue &queue, const QJsonObject &recipes)
 {
   QMap<QString, QString> selected;
-  const auto legacy = fromQtRecipe(queue.recipe);
   for(const auto &job : queue.jobs)
   {
-    const auto recipe = toQtRecipe(loadBatchRecipeSnapshot(queue, job.source, legacy),
+    const auto recipe = toQtRecipe(recipes.value(job.source).toObject(),
                                    queue.recipe.previewWidth, queue.recipe.previewHeight);
     selected.insert(selectedRecipeModels(recipe, queue.settings));
   }
@@ -78,7 +78,7 @@ inline void finishBatchModelSnapshot()
 inline void saveBatchModelSnapshot(const BatchQueue &queue)
 {
   QJsonObject models;
-  const auto selected = selectedBatchModels(queue);
+  const auto selected = selectedBatchModels(queue, loadBatchRecipeSnapshots(queue));
   for(auto entry = selected.cbegin(); entry != selected.cend(); ++entry)
     models[entry.key()] = BatchQueueStore::hashFile(entry.value());
   QSaveFile file{batchModelSnapshotPath(queue)};
@@ -87,7 +87,7 @@ inline void saveBatchModelSnapshot(const BatchQueue &queue)
     throw std::runtime_error{"Cannot save batch model snapshot"};
 }
 
-inline void verifyBatchModelSnapshot(const BatchQueue &queue)
+inline void verifyBatchModelSnapshot(const BatchQueue &queue, const QJsonObject &recipes)
 {
   QFile file{batchModelSnapshotPath(queue)};
   if(!file.exists())
@@ -101,7 +101,7 @@ inline void verifyBatchModelSnapshot(const BatchQueue &queue)
   if(error.error != QJsonParseError::NoError || !document.isObject())
     throw std::runtime_error{"Invalid batch model snapshot"};
   const auto hashes = document.object();
-  const auto selected = selectedBatchModels(queue);
+  const auto selected = selectedBatchModels(queue, recipes);
   for(auto entry = selected.cbegin(); entry != selected.cend(); ++entry)
   {
     const QString expected = hashes[entry.key()].toString();
@@ -111,15 +111,17 @@ inline void verifyBatchModelSnapshot(const BatchQueue &queue)
   }
 }
 
-inline std::optional<BatchQueue> loadVerifiedBatchQueue()
+inline std::optional<BatchQueue> loadVerifiedBatchQueue(QJsonObject *verifiedRecipes = nullptr)
 {
   auto queue = BatchQueueStore::load();
   if(queue)
   {
     if(QFileInfo::exists(batchModelPendingPath()) && !QFileInfo::exists(batchModelSnapshotPath(*queue)))
       throw std::runtime_error{"Batch model snapshot was interrupted"};
-    verifyBatchModelSnapshot(*queue);
+    const auto recipes = loadBatchRecipeSnapshots(*queue);
+    verifyBatchModelSnapshot(*queue, recipes);
     if(QFileInfo::exists(batchModelPendingPath())) finishBatchModelSnapshot();
+    if(verifiedRecipes) *verifiedRecipes = recipes;
   }
   return queue;
 }

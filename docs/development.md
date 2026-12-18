@@ -45,6 +45,12 @@ Blend each local layer between original and denoised CFA before applying its mas
 over the lower layers. At 0%, restore original pixels inside the mask; use mask
 coverage alone for composition, including fades and inversion.
 
+New layers use Okeinla 1.1 and Original blend. Smart blend estimates brightness
+and color from the white-balanced difference between original and denoised CFA.
+It retains more brightness detail where same-color gradients agree at two scales.
+Cache this base per source and model before sharpening. Blend changes reuse it.
+Both modes give the same output at 0% and 100%.
+
 Track active-area offsets, CFA phase, scaling, and orientation explicitly through
 `PreviewGeometry`. Store recipe points in normalized oriented-preview coordinates
 and resample soft masks when dimensions change. `Sam2Segmenter` caches encoder

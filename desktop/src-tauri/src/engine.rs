@@ -78,6 +78,31 @@ mod response_tests {
     }
 
     #[test]
+    fn cancellation_only_marks_the_requested_worker_operation() {
+        use super::{control_scope, Engine, Scope};
+        let control = Engine::default();
+        let processing = Engine::default();
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        for scope in ["editor", "batch", "models"] {
+            let target = control_scope(&json!({"operation":"model_download","scope":scope})).unwrap();
+            control.queued.lock().unwrap().push((target, path(scope)));
+        }
+        assert!(control_scope(&json!({"operation":"batch_create"})).is_none());
+        assert!(control_scope(&json!({"operation":"recipe_save","scope":"editor"})).is_none());
+        let external = control_scope(&json!({"operation":"external_batch_run"})).unwrap();
+        processing.queued.lock().unwrap().push((external, path("external")));
+        let batch = control_scope(&json!({"operation":"batch_run"})).unwrap();
+        control.cancel(batch).unwrap();
+        assert!(path("batch").exists());
+        assert!(!path("external").exists() && !path("editor").exists() && !path("models").exists());
+        processing.cancel(Scope::External).unwrap();
+        assert!(path("external").exists());
+        control.cancel(Scope::EditorDownload).unwrap();
+        assert!(path("editor").exists() && !path("models").exists());
+    }
+
+    #[test]
     fn newer_previews_cancel_old_renders_but_not_exports() {
         use super::{CancellationState, Engine};
         let engine = Engine::default();
@@ -123,8 +148,24 @@ pub struct Engine {
     cancellation: Arc<Mutex<CancellationState>>,
     pending_processing_cancel: Arc<AtomicBool>,
     queued_processing: Arc<AtomicU64>,
-    pending_batch_cancel: Arc<AtomicBool>,
-    queued_batch: Arc<AtomicU64>,
+    queued: Arc<Mutex<Vec<(Scope, PathBuf)>>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope { Models, EditorDownload, Batch, External }
+
+fn control_scope(request: &serde_json::Value) -> Option<Scope> {
+    match request["operation"].as_str()? {
+        "batch_run" => Some(Scope::Batch),
+        "external_batch_run" => Some(Scope::External),
+        "model_download" => Some(match request["scope"].as_str() {
+            Some("batch") => Scope::Batch,
+            Some("editor") => Scope::EditorDownload,
+            _ => Scope::Models,
+        }),
+        "catalog" => Some(Scope::Models),
+        _ => None,
+    }
 }
 #[derive(Default, Clone)]
 pub struct PreviewEngine(pub Engine);
@@ -136,6 +177,33 @@ pub struct ActivePreviewEngine {
     pub generation: Arc<AtomicU64>,
 }
 impl Engine {
+    fn cancel(&self, scope: Scope) -> Result<(), String> {
+        let queued = self.queued.lock().map_err(|e| e.to_string())?;
+        if let Some((_, path)) = queued.iter().find(|(target, _)| *target == scope) {
+            std::fs::write(path, b"cancel").map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    // Register before waiting for the worker so cancellation belongs to this request.
+    pub async fn submit(&self, app: tauri::AppHandle, request: serde_json::Value)
+        -> Result<serde_json::Value, String> {
+        let scope = control_scope(&request);
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = directory.path().join("cancel");
+        if let Some(scope) = scope {
+            self.queued.lock().map_err(|e| e.to_string())?.push((scope, path.clone()));
+        }
+        let engine = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = engine.request_in(&app, request, None, &directory);
+            if scope.is_some() {
+                engine.queued.lock().map_err(|e| e.to_string())?.retain(|(_, p)| p != &path);
+            }
+            result
+        }).await.map_err(|e| e.to_string())?
+    }
+
     fn supersede_preview(&self, generation: u64) -> Result<(), String> {
         let active = self.cancellation.lock().map_err(|e| e.to_string())?;
         if active.preview_generation.is_some_and(|previous| previous < generation) {
@@ -155,8 +223,18 @@ impl Engine {
     pub fn request_guarded(
         &self,
         app: &tauri::AppHandle,
+        request: serde_json::Value,
+        generation: Option<(&AtomicU64, u64)>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+        self.request_in(app, request, generation, &directory)
+    }
+    fn request_in(
+        &self,
+        app: &tauri::AppHandle,
         mut request: serde_json::Value,
         generation: Option<(&AtomicU64, u64)>,
+        directory: &tempfile::TempDir,
     ) -> Result<serde_json::Value, String> {
         if let Some((_, expected)) = generation {
             self.supersede_preview(expected)?;
@@ -199,7 +277,6 @@ impl Engine {
                 output,
             });
         }
-        let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
         let cancel_path = directory.path().join("cancel");
         request["cancelPath"] = serde_json::json!(cancel_path);
         let operation = request["operation"].as_str().unwrap_or_default().to_string();
@@ -209,9 +286,6 @@ impl Engine {
             preview_generation: generation.map(|(_, expected)| expected),
         };
         if cancellable && self.pending_processing_cancel.swap(false, Ordering::AcqRel) {
-            std::fs::write(&cancel_path, b"cancel").map_err(|e| e.to_string())?;
-        }
-        if (request["operation"] == "batch_run" || request["operation"] == "external_batch_run") && self.pending_batch_cancel.swap(false, Ordering::AcqRel) {
             std::fs::write(&cancel_path, b"cancel").map_err(|e| e.to_string())?;
         }
         let result = (|| {
@@ -279,7 +353,14 @@ pub fn raw_source_version(app: tauri::AppHandle, path: String) -> Result<String,
 }
 
 #[tauri::command]
-pub fn cancel_processing(engine: tauri::State<'_, ProcessingEngine>) -> Result<(), String> {
+pub fn cancel_processing(engine: tauri::State<'_, ProcessingEngine>, control: tauri::State<'_, Engine>, scope: Option<String>) -> Result<(), String> {
+    match scope.as_deref() {
+        Some("models") => return control.cancel(Scope::Models),
+        Some("editor") => return control.cancel(Scope::EditorDownload),
+        Some("external") => return engine.0.cancel(Scope::External),
+        None => (),
+        _ => return Err("Unknown cancellation scope".into()),
+    }
     let cancellation = engine.0.cancellation.lock().map_err(|e| e.to_string())?;
     let cancellable = cancellation.operation.as_deref()
         .is_some_and(|operation| ["process", "recompose", "export", "export_linear", "segment", "depth"].contains(&operation));
@@ -301,15 +382,7 @@ pub fn supersede_previews(engine: tauri::State<'_, ProcessingEngine>) -> Result<
 
 #[tauri::command]
 pub fn cancel_batch_processing(engine: tauri::State<'_, Engine>) -> Result<(), String> {
-    let cancellation = engine.cancellation.lock().map_err(|e| e.to_string())?;
-    if matches!(cancellation.operation.as_deref(), Some("batch_run" | "external_batch_run")) {
-        if let Some(path) = cancellation.path.as_ref() {
-            std::fs::write(path, b"cancel").map_err(|e| e.to_string())?;
-        }
-    } else if engine.queued_batch.load(Ordering::Acquire) > 0 {
-        engine.pending_batch_cancel.store(true, Ordering::Release);
-    }
-    Ok(())
+    engine.cancel(Scope::Batch)
 }
 
 #[tauri::command]
@@ -354,18 +427,9 @@ pub async fn desktop_control(app: tauri::AppHandle, engine: tauri::State<'_,Engi
         }
     }
     let restore=operation=="library_list";
-    let batch_run=operation=="batch_run";
-    let engine=engine.inner().clone();
-    if batch_run { engine.queued_batch.fetch_add(1, Ordering::AcqRel); }
-    tauri::async_runtime::spawn_blocking(move|| {
-        let result=engine.request(&app,request);
-        if batch_run && engine.queued_batch.fetch_sub(1, Ordering::AcqRel) == 1 {
-            engine.pending_batch_cancel.store(false, Ordering::Release);
-        }
-        let response=result?;
-        if restore {if let Some(paths)=response["paths"].as_array(){for path in paths {if let Some(p)=path.as_str(){app.fs_scope().allow_file(p).map_err(|e|e.to_string())?;}}}}
-        Ok(response)
-    }).await.map_err(|e|e.to_string())?
+    let response = engine.submit(app.clone(), request).await?;
+    if restore {if let Some(paths)=response["paths"].as_array(){for path in paths {if let Some(p)=path.as_str(){app.fs_scope().allow_file(p).map_err(|e|e.to_string())?;}}}}
+    Ok(response)
 }
 
 #[tauri::command]

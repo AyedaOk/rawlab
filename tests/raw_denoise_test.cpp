@@ -22,8 +22,11 @@ int main()
       for(int y = 1; y <= size; ++y) for(int x = 1; x <= size; ++x)
         pixels[y*w+x] = 800 + 100*siteIndex(x,y) + (((x/2+y/2)%2) ? 8 : -8);
       RawImage input{w,w,pixels,m};
-      if(mildRawDenoise(input,0).samples() != pixels) throw std::runtime_error{"Zero is not identity"};
-      const auto output = mildRawDenoise(input,1);
+      if(smartBlendBase(input,input).samples() != pixels) throw std::runtime_error{"Changed clean input"};
+      auto clean = input;
+      for(int y = 1; y <= size; ++y) for(int x = 1; x <= size; ++x)
+        clean.setSample(x,y,800 + 100*siteIndex(x,y));
+      const auto output = smartBlendBase(input,clean);
       double before = 0, after = 0;
       for(int y = 1; y <= size; ++y) for(int x = 1; x <= size; ++x)
       {
@@ -34,9 +37,29 @@ int main()
       if(size == 65 && !(after < before * 0.5)) throw std::runtime_error{"Noise not reduced"};
       if(output.sample(0,0) != 0 || !std::isfinite(after)) throw std::runtime_error{"Invalid borders/output"};
       bool rejected = false;
-      try { mildRawDenoise(input,std::numeric_limits<float>::quiet_NaN()); }
+      input.setSample(1,1,std::numeric_limits<float>::quiet_NaN());
+      try { smartBlendBase(input,clean); }
       catch(const std::invalid_argument &) { rejected = true; }
-      if(!rejected) throw std::runtime_error{"Invalid strength accepted"};
+      if(!rejected) throw std::runtime_error{"Invalid sample accepted"};
+
+      if(size == 65)
+      {
+        m.blackLevel.fill(0);
+        RawImage edge{w,w,std::vector<float>(w*w,1000),m};
+        for(int y = 1; y <= size; ++y) for(int x = 32; x <= size; ++x) edge.setSample(x,y,2000);
+        auto luma = edge, chroma = edge;
+        for(int y = 1; y <= size; ++y) for(int x = 1; x <= size; ++x)
+        {
+          luma.setSample(x,y,edge.sample(x,y)+20);
+          chroma.setSample(x,y,edge.sample(x,y)+((x+y)%2 ? -20 : 20));
+        }
+        const auto brightness = smartBlendBase(luma,edge);
+        const auto color = smartBlendBase(chroma,edge);
+        if(brightness.sample(30,20) <= brightness.sample(20,20)+10)
+          throw std::runtime_error{"No extra detail retained at an edge"};
+        if(std::abs(color.sample(20,20)-1000) >= brightness.sample(20,20)-1000)
+          throw std::runtime_error{"Chroma not attenuated more than brightness"};
+      }
     }
   }
   catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

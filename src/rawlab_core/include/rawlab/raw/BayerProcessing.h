@@ -28,11 +28,15 @@ std::vector<float> remosaicCamRgbToCfa(const RawImage &source,
 
 RawImage blendWithOriginal(const RawImage &original,
                            const RawImage &processed,
-                           float processedAmount);
+                           float processedAmount,
+                           const RawImage *smartBase = nullptr);
+
+// Fade cleanup in from zero, reaching 75% at the midpoint.
+constexpr float smartCleanupAmount(float blend) { return blend * (2.0f - blend); }
 
 RawImage preserveClippedHighlights(const RawImage &original,
                                    const RawImage &processed);
 
-RawImage mildRawDenoise(const RawImage &original, float amount);
+RawImage smartBlendBase(const RawImage &original, const RawImage &denoised);
 
 }

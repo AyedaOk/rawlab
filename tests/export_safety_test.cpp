@@ -67,17 +67,45 @@ int main(int argc, char **argv)
     queue.recipe.previewWidth = queue.recipe.previewHeight = 64;
     queue.recipe.globalEnabled = false;
     queue.settings.denoiseModels.push_back({"later", "Later", model, "rawforge", {}, {}, {}});
-    queue.settings.sharpenModels.push_back({"sharp", "Sharp", model, {}, {}, {}, {}});
     queue.jobs = {{input, directory.filePath("one.dng"), BatchQueue::State::Pending, {}, {}},
                   {input + ".second", directory.filePath("two.dng"), BatchQueue::State::Pending, {}, {}}};
     queue.requiresRecipes = queue.requiresModels = true;
     BatchQueueStore::save(queue);
-    const QJsonObject later{{"layers", QJsonArray{QJsonObject{{"id", 0}, {"modelId", "later"}, {"sharpen", "AI"}}}},
-                            {"sharpenModelId", "sharp"}};
+    QJsonObject later{{"layers", QJsonArray{QJsonObject{{"id", 0}, {"modelId", "later"}, {"sharpen", "AI"}}}},
+                      {"sharpenModelId", "sharp"}};
+    QJsonObject local{{"outputKind", "cfa"}, {"layers", QJsonArray{QJsonObject{{"id", 0}},
+                       QJsonObject{{"id", 1}, {"sharpen", "AI"}}}}};
+    saveBatchRecipeSnapshots(queue, {local, later});
+    saveBatchModelSnapshot(queue);
+    QJsonObject recipes;
+    if(!loadVerifiedBatchQueue(&recipes)
+       || selectedBatchModels(queue, recipes).keys() != QStringList{"denoise:later"}) return 1;
+    const auto recipePath = batchRecipeSnapshotPath(queue);
+    for(const auto &invalid : {QByteArray{"{"}, QJsonDocument{QJsonObject{{input, local}}}.toJson(),
+                               QJsonDocument{QJsonObject{{input, local}, {input + ".second", false}}}.toJson()})
+    {
+      write(recipePath, invalid);
+      try { (void)loadVerifiedBatchQueue(); return 1; }
+      catch(const std::runtime_error &) {}
+    }
+    if(recipes.value(input).toObject() != local || recipes.value(input + ".second").toObject() != later) return 1;
+
+    for(auto recipe : {local, later})
+    {
+      recipe["outputKind"] = "linear-rgb";
+      saveBatchRecipeSnapshots(queue, {fromQtRecipe(queue.recipe), recipe});
+      try { saveBatchModelSnapshot(queue); return 1; }
+      catch(const std::runtime_error &) {}
+    }
+    const auto sharp = directory.filePath("sharp.onnx");
+    write(sharp, "sharp model");
+    queue.settings.sharpenModels.push_back({"sharp", "Sharp", sharp, {}, {}, {}, {}});
+    BatchQueueStore::save(queue);
+    later["outputKind"] = "linear-rgb";
     saveBatchRecipeSnapshots(queue, {fromQtRecipe(queue.recipe), later});
     saveBatchModelSnapshot(queue);
-    verifyBatchModelSnapshot(queue);
-    const auto selected = selectedBatchModels(queue);
+    if(!loadVerifiedBatchQueue(&recipes)) return 1;
+    const auto selected = selectedBatchModels(queue, recipes);
     if(!selected.contains("denoise:later") || !selected.contains("sharpen:sharp")) return 1;
     for(const auto &path : {batchRecipeSnapshotPath(queue), batchModelSnapshotPath(queue)})
     {
@@ -88,16 +116,25 @@ int main(int argc, char **argv)
       write(path, saved);
     }
     if(!loadVerifiedBatchQueue()) return 1;
+    write(sharp, "changed model");
+    try { (void)loadVerifiedBatchQueue(); return 1; }
+    catch(const std::runtime_error &) {}
+    write(sharp, "sharp model");
     const auto checkpoint = BatchQueueStore::directory() + "/current.json";
     auto legacy = QJsonDocument::fromJson(read(checkpoint)).object();
     legacy["version"] = 1;
     legacy.remove("requiresModels"); legacy.remove("requiresRecipes");
     write(checkpoint, QJsonDocument{legacy}.toJson());
-    const auto legacyQueue = BatchQueueStore::load();
+    const auto savedRecipes = read(recipePath);
+    if(!QFile::remove(recipePath)) return 1;
+    const auto legacyQueue = loadVerifiedBatchQueue(&recipes);
     if(!legacyQueue || legacyQueue->requiresModels || legacyQueue->requiresRecipes) return 1;
+    for(const auto &job : legacyQueue->jobs)
+      if(recipes.value(job.source) != fromQtRecipe(legacyQueue->recipe)) return 1;
+    write(recipePath, savedRecipes);
     BatchQueueStore::save(queue);
     write(model, "replacement model");
-    try { verifyBatchModelSnapshot(queue); return 1; }
+    try { (void)loadVerifiedBatchQueue(); return 1; }
     catch(const std::runtime_error &) {}
   }
   catch(const std::exception &error) { std::cerr << error.what(); return 1; }

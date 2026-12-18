@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('restoration is per-photo and switching flushes the previous recipe', async ({page}) => {
   await page.addInitScript(() => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
-    const recipe = (model: string, blend: number) => ({sharpenModelId:model,highlights:true,layers:[{id:0,name:'Global',enabled:true,modelId:'denoise',blend,sharpen:'AI',strength:30,marks:[],points:[]}]});
+    const recipe = (model: string, blend: number) => ({sharpenModelId:model,highlights:true,layers:[{id:0,name:'Global',enabled:true,modelId:'denoise',blend,blendMode:'smart',sharpen:'AI',strength:30.000001907348633,marks:[],points:[]}]});
     const recipes: Record<string, unknown> = {'/photos/a.ARW':recipe('sharp-a',17),'/photos/b.ARW':recipe('sharp-b',29)};
     const saves: any[] = [];
     Object.assign(window, {isTauri:true,__recipeSaves:saves,__TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
@@ -25,6 +25,9 @@ test('restoration is per-photo and switching flushes the previous recipe', async
   await expect(page.getByRole('button',{name:'Select a.ARW',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Select a.ARW',exact:true}).dblclick();
   await page.getByRole('button',{name:'Linear RGB',exact:true}).click();
+  await expect(page.getByLabel('Blend mode')).toHaveValue('smart');
+  await expect(page.getByLabel('Denoise model')).toHaveValue('denoise');
+  await expect(page.locator('output').filter({hasText:'30%'})).toHaveCount(1);
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-a');
   await page.getByRole('slider',{name:'Blend with denoised'}).fill('63');
   await page.getByRole('button',{name:'Edit b.ARW',exact:true}).click();
@@ -300,7 +303,7 @@ test('failed metadata reads cannot save defaults; retry preserves untouched labe
       __TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
         calls.push(command);
         if(command==='external_session') return {mode:'single',sources:['/photos/a.ARW'],output:'/out/a.dng'};
-        if(command==='processing_models') return {models:{denoise:[],sharpen:[],provider:'cpu'}};
+        if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
         if(command==='render_raw_preview') return {version:1,width:3,height:3,png,metadata:{}};
         if(command==='process_raw') return {output:args.output};
         if(command==='desktop_control') {

@@ -42,14 +42,16 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
     let resolveSecond!: (value:unknown)=>void;
     let released = false;
     const recipes:any[]=[];
+    const downloads:string[]=[];
+    const denoise=[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}];
     const queue={snapshot:'new',jobs:paths.map(source=>({source,output:source+'.dng',state:0,message:'',completed:false})),completed:0,remaining:2};
-    Object.assign(window,{isTauri:true,batchRecipes:recipes,resolveSecond:()=>{released=true;resolveSecond(failed
+    Object.assign(window,{isTauri:true,batchRecipes:recipes,downloads,resolveSecond:()=>{released=true;resolveSecond(failed
       ? {outcome:'invalid',recipe:null,error:'Unreadable recipe'}
-      : {outcome:'loaded',recipe:{layers:[{id:0,blend:82}]}});},
+      : {outcome:'loaded',recipe:{layers:[{id:0,blend:82},{id:1,blend:50}]}});},
       __TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
         if(command==='external_session'||command==='supersede_previews') return null;
         if(command==='plugin:dialog|open') return '/out';
-        if(command==='processing_models') return {models:{denoise:[],sharpen:[],provider:'cpu'}};
+        if(command==='processing_models') return {models:{denoise:structuredClone(denoise),sharpen:[],provider:'cpu'}};
         if(command==='render_raw_preview') return {version:1,width:10,height:10,png:'',metadata:{}};
         if(command==='desktop_control') {
           const op=args.request.operation;
@@ -61,7 +63,13 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
             if(args.request.path===paths[1]) return released
               ? {outcome:'invalid',recipe:null,error:'Unreadable recipe'}
               : new Promise(resolve=>{resolveSecond=resolve;});
-            return {outcome:'loaded',recipe:{layers:[{id:0,blend:21}]}};
+            return {outcome:'loaded',recipe:{layers:[{id:0,blend:21,modelId:'hf:rawdenoise-okeinla'}]}};
+          }
+          if(op==='model_download') {
+            downloads.push(args.request.id);
+            if(downloads.length===1) throw new Error('Download unavailable');
+            denoise.push({id:'hf:'+args.request.id,name:'Okeinla 1.1',available:true});
+            return {};
           }
           if(op==='batch_create') {recipes.push(...args.request.recipes);return queue;}
           if(op==='batch_run') return queue;
@@ -79,8 +87,13 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
   if(failed) {
     await expect(page.getByText('Batch export failed: Error: Could not restore recipe for b.ARW')).toBeVisible();
     expect(await page.evaluate(()=>(window as any).batchRecipes.length)).toBe(0);
+    expect(await page.evaluate(()=>(window as any).downloads)).toEqual([]);
   } else {
+    await expect(page.getByText('Batch export failed: Error: Download unavailable')).toBeVisible();
+    expect(await page.evaluate(()=>(window as any).batchRecipes.length)).toBe(0);
+    await page.getByRole('button',{name:'Export selected (2)',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).batchRecipes.map((r:any)=>r.layers[0].blend))).toEqual([21,82]);
+    expect(await page.evaluate(()=>(window as any).downloads)).toEqual(['rawdenoise-okeinla-v1.1','rawdenoise-okeinla-v1.1']);
   }
 });
 

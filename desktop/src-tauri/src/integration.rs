@@ -104,8 +104,7 @@ pub fn external_session(app: tauri::AppHandle, session: tauri::State<'_, Option<
 #[tauri::command]
 pub async fn run_external_batch(app: tauri::AppHandle, engine: tauri::State<'_, ProcessingEngine>, request: String, recipe: serde_json::Value) -> Result<serde_json::Value, String> {
     let state = engine.inner().0.clone();
-    tauri::async_runtime::spawn_blocking(move || state.request(&app, serde_json::json!({"operation":"external_batch_run", "requestPath":request, "recipe":recipe})))
-        .await.map_err(|error| error.to_string())?
+    state.submit(app, serde_json::json!({"operation":"external_batch_run", "requestPath":request, "recipe":recipe})).await
 }
 
 #[tauri::command]

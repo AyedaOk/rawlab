@@ -49,13 +49,13 @@ test('RAW thumbnails, metadata and quality changes use the native renderer', asy
           if(args.highQuality) await new Promise(resolve => setTimeout(resolve, 100));
           return {version:1, width:1, height:1, png, quality:args.highQuality ? 'high':'fast', metadata:{make:'SONY', model:'ILCE-7CM2', lens:'Test lens', iso:640, aperture:2.8, exposureBiasEv:-1, rawWidth:7008, rawHeight:4672, optics:{lensfunAvailable:true,profileMatched:true,chromaticAberrationAvailable:true,lensCorrectionAvailable:true,message:'Test lens'}}};
         }
-        if(command === 'processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla',name:'Okeinla',available:true}],sharpen:[],provider:'cpu'}};
+        if(command === 'processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
         if(command === 'desktop_control') {
           if(args.request.operation === 'recipe_load') return {outcome:'missing',recipe:null};
           if(args.request.operation === 'recipe_save') return {saved:true};
         }
         if(command === 'process_raw') {
-          if(args.recipe.layers[0].modelId !== 'hf:rawdenoise-okeinla') throw new Error('Wrong processing model');
+          if(args.recipe.layers[0].modelId !== 'hf:rawdenoise-okeinla-v1.1') throw new Error('Wrong processing model');
           return {version:1,width:1,height:1,png,before:png,resultId:'result-1',output:args.output,quality:'high',metadata:{}};
         }
         if(command === 'render_processed') return {version:1,width:1,height:1,png,quality:'high',metadata:{}};
@@ -169,7 +169,7 @@ test('external edit restores depth maps, exports to the reserved path and return
       calls.push({command,args:structuredClone(args)});
       if(command==='external_session') return {mode:'single',sources:['/photos/a.ARW'],output:'/photos/a-rawlab.dng',recipeSource:'/photos/settings.ARW'};
       if(command==='supersede_previews') return null;
-      if(command==='processing_models') return {models:{denoise:[{id:'denoise',name:'Denoise',available:true}],sharpen:[],provider:'cpu'}};
+      if(command==='processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
       if(command==='render_raw_preview') return {version:1,width:100,height:80,sourceWidth:100,sourceHeight:80,png,quality:'fast',metadata:{rawWidth:100,rawHeight:80}};
       if(command==='process_raw') return {version:1,width:100,height:80,png,before:png,output:args.output,quality:'fast',metadata:{}};
       if(command==='finish_external') return null;
@@ -214,9 +214,10 @@ for (const mode of ['single', 'batch']) test(`Darktable ${mode} waits for failed
         const state=window as any;
         if(command==='external_session') return {mode,sources:['/photos/a.ARW'],output:'/photos/a-rawlab.dng',request:'/photos/request.json'};
         if(command==='supersede_previews') return null;
-        if(command==='processing_models') return {models:{denoise:[{id:'denoise',name:'Denoise',available:true}],sharpen:[],provider:'cpu'}};
+        if(command==='processing_models') return {models:{denoise:state.__installed ? [{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}] : [],sharpen:[],provider:'cpu'}};
         if(command==='render_raw_preview') return {version:1,width:100,height:80,sourceWidth:100,sourceHeight:80,png,quality:'fast',metadata:{rawWidth:100,rawHeight:80}};
         if(command==='process_raw'||command==='run_external_batch') {
+          if(!state.__installed) throw new Error('Export before download');
           state.__exports++;
           state.__exportedRecipe=structuredClone(args.recipe);
           await new Promise<void>(resolve=>{release=resolve;});
@@ -225,6 +226,11 @@ for (const mode of ['single', 'batch']) test(`Darktable ${mode} waits for failed
         if(command==='finish_external') {state.__exits.push(args.code);return null;}
         if(command==='desktop_control') {
           const op=args.request.operation;
+          if(op==='model_download') {
+            if(args.request.id!=='rawdenoise-okeinla-v1.1' || state.__failSave) throw new Error('Unexpected download');
+            state.__installed=true;
+            return {};
+          }
           if(op==='library_list') return {paths:[]};
           if(op==='preset_list') return {names:[]};
           if(op==='recipe_load') return {outcome:'missing',recipe:null};

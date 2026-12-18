@@ -123,6 +123,7 @@ type Photo = {
 function recipeEdits({layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset}: Photo) {
   return {layers, depthMaps, highlights, sharpenModelId, lensCorrection, chromaticAberration, preset};
 }
+const defaultDenoiseId = "hf:rawdenoise-okeinla-v1.1";
 const initialLayer = (): Layer => ({
   marks: [],
   points: [],
@@ -131,6 +132,7 @@ const initialLayer = (): Layer => ({
   name: "Global",
   enabled: true,
   blend: 75,
+  blendMode: "original",
   sharpen: "Off",
   strength: 30,
   feather: 0,
@@ -261,9 +263,31 @@ function App() {
   const [rawBusy, setRawBusy] = useState(false);
   const [rawError, setRawError] = useState("");
   const [failedPreviewKey, setFailedPreviewKey] = useState("");
-  const [draftPreview, setDraftPreview] = useState<{ identity: string; url: string } | null>(null);
+  const [draftPreview, setDraftPreview] = useState<{ identity: string; recipe: string; url: string } | null>(null);
+  const [adjusting, setAdjusting] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const sliderRelease = useRef(false);
+  const draftQueue = useRef(Promise.resolve());
+  const dragGeneration = useRef(0);
+  useEffect(() => {
+    if (!adjusting) return;
+    setDraftPreview(null);
+    if (isDesktop() && !library && !processing) draftQueue.current = supersedePreviews().then(() => {}, () => {});
+    const finish = () => setAdjusting(false);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+    return () => {
+      ++dragGeneration.current;
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+    };
+  }, [adjusting, library, processing, currentId]);
   const processingRequest = useRef(false);
+  const preparationCancelled = useRef(false);
+  const batchCancelled = useRef(false);
+  const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
   const samRequest = useRef(0);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
@@ -849,7 +873,6 @@ function App() {
       ? rawView.url
       : photo.url;
   function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb") {
-    const defaultDenoiseId = "hf:rawdenoise-okeinla";
     const depthMaps = Object.fromEntries(Object.entries(p.depthMaps ?? {})
       .filter(([key]) => p.layers.some(layer => layer.depth?.map === key)));
     return {
@@ -930,9 +953,12 @@ function App() {
     && (photo.chromaticAberration || photo.lensCorrection);
   const previewIdentity = `${photo.id}:${photo.processed?.resultId ?? ""}:${quality}:${previewDimension}`;
   const maskGeometryKey = `${previewIdentity}:${recipeKey}`;
-  const displayUrl = editingMask && correctedGeometry
+  const draftIdentity = `${previewIdentity}:${editingMask && correctedGeometry}`;
+  const draftUrl = !rendered && previewSource && draftPreview?.identity === draftIdentity
+    && (adjusting || draftPreview.recipe === recipeKey) ? draftPreview.url : undefined;
+  const displayUrl = draftUrl ?? (editingMask && correctedGeometry
     ? maskGeometryView?.key === maskGeometryKey ? maskGeometryView.url : originalUrl
-    : rendered?.url ?? (draftPreview?.identity === previewIdentity ? draftPreview.url : photo.processed?.url) ?? originalUrl;
+    : rendered?.url ?? photo.processed?.url ?? originalUrl);
   const beforeUrl = editingMask && correctedGeometry
     ? (maskGeometryView?.key === maskGeometryKey ? maskGeometryView.before : undefined) ?? originalUrl
     : rendered?.before ?? photo.processed?.before ?? originalUrl;
@@ -948,6 +974,25 @@ function App() {
     await finishExternal(code);
     pendingExternalExit.current = undefined;
     setExternalPendingExit(false);
+  }
+  async function ensureDenoiseModels(recipes: ReturnType<typeof recipeFor>[], scope: "editor" | "batch") {
+    const cancelled = scope === "batch" ? batchCancelled : preparationCancelled;
+    if (cancelled.current) throw new Error("Cancelled");
+    let models = catalog;
+    for (const id of [defaultDenoiseId, "hf:rawdenoise-okeinla"]) {
+      if (models.denoise.some((model) => model.id === id && model.available)
+          || !recipes.some(({layers}) => layers.some((layer) => layer.enabled && layer.modelId === id))) continue;
+      const name = id === defaultDenoiseId ? "Okeinla 1.1" : "Okeinla";
+      setProgress(`Downloading ${name}…`);
+      await control({ operation: "model_download", id: id.slice(3), scope });
+      if (cancelled.current) throw new Error("Cancelled");
+      models = await configuredModels();
+      setCatalog(models);
+      if (cancelled.current) throw new Error("Cancelled");
+      if (!models.denoise.some((model) => model.id === id && model.available)) {
+        throw new Error(`${name} download did not install a usable model. Retry or install it in Preferences.`);
+      }
+    }
   }
   async function updateProcessing(exporting = false, outputKind: "cfa" | "linear-rgb" = exportKind,
     selectedPhoto: Photo = photo) {
@@ -967,26 +1012,10 @@ function App() {
       await finishSavedExternal(pendingExternalExit.current).catch((error) => setNotice(String(error)));
       return;
     }
-    if (exporting && externalSession?.mode === "batch") {
-      processingRequest.current = true;
-      setProcessing(true);
-      setProgress("Processing Darktable batch…");
-      try {
-        enqueuePhotoPersistence(photo, 0);
-        if (!await persistence.current?.flushAll()) throw new Error("Could not save changes. Retry save before exporting.");
-        const result = await runExternalBatch(externalSession.request!, recipeFor(photo, outputKind));
-        await finishSavedExternal(result.complete ? 0 : 3);
-      } catch (error) {
-        setRawError(String(error));
-        setNotice(String(error));
-      } finally {
-        processingRequest.current = false;
-        setProcessing(false);
-        setProgress("");
-      }
-      return;
-    }
     processingRequest.current = true;
+    preparationCancelled.current = false;
+    editorOperation.current = "preparing";
+    const externalBatch = exporting && externalSession?.mode === "batch";
     const id = photo.id,
       path = photo.rawPath,
       recipe = recipeFor(photo, outputKind),
@@ -998,29 +1027,28 @@ function App() {
     );
     setRawError("");
     try {
-      if (!exporting && recipe.layers.some((layer) => layer.enabled && layer.modelId === "hf:rawdenoise-okeinla")
-          && !catalog.denoise.some((model) => model.id === "hf:rawdenoise-okeinla" && model.available)) {
-        setProgress("Downloading Okeinla…");
-        await control({ operation: "model_download", id: "rawdenoise-okeinla" });
-        const models = await configuredModels();
-        setCatalog(models);
-        if (!models.denoise.some((model) => model.id === "hf:rawdenoise-okeinla" && model.available)) {
-          throw new Error("Okeinla download did not install a usable model. Retry or install it in Preferences.");
-        }
-        setProgress("Processing enabled layers…");
-      }
-      const destination = exporting
+      const destination = exporting && !externalBatch
         ? externalSession?.mode === "single"
           ? externalSession.output
           : outputKind === "linear-rgb"
           ? await exportLinearDestination(photo.name)
           : await exportDestination(photo.name)
         : undefined;
-      if (exporting && !destination) return;
+      if (exporting && !externalBatch && !destination) return;
       if (exporting) {
         enqueuePhotoPersistence(photo, 0);
         if (!await persistence.current?.flushAll()) throw new Error("Could not save changes. Retry save before exporting.");
       }
+      editorOperation.current = "editor";
+      await ensureDenoiseModels([recipe], "editor");
+      editorOperation.current = externalBatch ? "external" : null;
+      if (externalBatch) {
+        setProgress("Processing Darktable batch…");
+        const result = await runExternalBatch(externalSession.request!, recipe);
+        await finishSavedExternal(result.complete ? 0 : 3);
+        return;
+      }
+      setProgress(exporting ? "Exporting DNG…" : "Processing enabled layers…");
       const result = await processRaw(
         path,
         recipe,
@@ -1064,6 +1092,7 @@ function App() {
       setNotice(String(error));
     } finally {
       processingRequest.current = false;
+      editorOperation.current = null;
       setProcessing(false);
       setProgress("");
     }
@@ -1104,9 +1133,25 @@ function App() {
     if (pixelZoom) setDetailView((current) => current?.key.startsWith(`${detailIdentity}:`)
       ? current : null);
     const token = ++detailRequest.current;
+    const released = sliderRelease.current && !adjusting;
+    sliderRelease.current = adjusting;
     setFailedPreviewKey("");
     let cancelled = false;
     const current = () => !cancelled && detailRequest.current === token;
+    if (adjusting) {
+      if (processed && !rendered) {
+        const generation = dragGeneration.current;
+        setDetailView(null);
+        // Serialize drafts so a burst of input queues only the latest live recipe.
+        draftQueue.current = draftQueue.current.then(async () => {
+          if (!current()) return;
+          const draft = await recomposeRaw(path, detailRecipe, false, Math.min(1024, previewDimension), processed.resultId);
+          if (generation !== dragGeneration.current) return;
+          setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
+        }).catch(() => { /* The final CFA render handles errors on release. */ });
+      }
+      return () => { cancelled = true; };
+    }
     const refresh = async () => {
       await supersedePreviews();
       if (!current()) return;
@@ -1156,10 +1201,10 @@ function App() {
         const previous = JSON.parse(processed.key);
         const sameGeometry = previous.outputKind === exportKind
           && previous.chromaticAberration === photo.chromaticAberration && previous.lensCorrection === photo.lensCorrection;
-        if (processed.high === quality && sameGeometry) {
+        if (!released && processed.high === quality && sameGeometry && !(editingMask && correctedGeometry)) {
           const draft = await recomposeRaw(path, recipeFor(photo, exportKind), quality, previewDimension, processed.resultId);
           if (!current()) return;
-          setDraftPreview({ identity: previewIdentity, url: `data:image/png;base64,${draft.png}` });
+          setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
           await new Promise((resolve) => window.setTimeout(resolve, 240));
           if (!current()) return;
         }
@@ -1187,7 +1232,7 @@ function App() {
         }
       })
         .finally(() => { if (current()) setProgress(""); });
-    }, pixelZoom ? 60 : 180);
+    }, released ? 0 : pixelZoom ? 60 : 180);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -1196,7 +1241,7 @@ function App() {
        rawView?.sourceHeight, rawView?.sourceVersion, rawView?.high, photo.processed?.resultId,
        photo.processed?.key, photo.processed?.high, quality, previewDimension,
       canvasSize.width, canvasSize.height, pan.x, pan.y, zoom, editingMask,
-      correctedGeometry, recipeKey, exportKind]);
+       correctedGeometry, recipeKey, exportKind, adjusting]);
   function restoreHistory(redo = false) {
     if (closing.current || processing || editLocked) return;
     const h = history.current.get(photo.id);
@@ -1504,25 +1549,36 @@ function App() {
     if (!directory) return;
     setBatchDialogOpen(true);
     setBatchBusy(true);
+    batchCancelled.current = false;
+    setProgress("Preparing export…");
+    let prepared = false;
     try {
-      for (const item of selectedPhotos) await restorePhotoRecipe(item);
+      for (const item of selectedPhotos) {
+        if (batchCancelled.current) throw new Error("Cancelled");
+        await restorePhotoRecipe(item);
+      }
       const recipes = selectedPhotos.map(({id, name}) => {
         const current = photosRef.current.find(item => item.id === id);
         if (!current || !loadedRecipes.current.has(id)) throw new Error(`Could not restore recipe for ${name}`);
         return recipeFor(current, exportKind);
       });
+      await ensureDenoiseModels(recipes, "batch");
+      prepared = true;
+      setProgress("Creating batch queue…");
       const result = await processBatch(
         sources,
         directory,
         recipes,
-        quality,
+        () => batchCancelled.current,
         (status) => { setBatchQueue(status); setNotice(`Batch export: ${status.completed}/${status.jobs.length} complete`); },
       );
       setBatchQueue(result);
-      setNotice(`Batch export finished: ${result.completed}/${result.jobs.length} complete`);
+      setNotice(batchCancelled.current ? "Batch cancelled." : `Batch export finished: ${result.completed}/${result.jobs.length} complete`);
     } catch (error) {
-      setNotice(`Batch export failed: ${String(error)}`);
+      if (!prepared) setBatchDialogOpen(false);
+      setNotice(!prepared && batchCancelled.current ? "Batch cancelled." : `Batch export failed: ${String(error)}`);
     } finally {
+      setProgress("");
       setBatchBusy(false);
     }
   }
@@ -1534,13 +1590,14 @@ function App() {
     setBatchDialogOpen(false);
   }
   async function continueBatch(retry = false) {
+    batchCancelled.current = false;
     setBatchBusy(true);
     try {
       if (retry) setBatchQueue(await retryBatch());
-      const result = await runBatch();
+      const result = await (batchCancelled.current ? cancelBatch() : runBatch());
       setBatchQueue(result);
       setBatchRecoveryError("");
-      setNotice(`Batch export: ${result.completed}/${result.jobs.length} complete`);
+      setNotice(batchCancelled.current ? "Batch cancelled." : `Batch export: ${result.completed}/${result.jobs.length} complete`);
     } catch (error) {
       setNotice(`Batch export failed: ${String(error)}`);
       void loadBatchStatus().then(setBatchQueue).catch(() => {});
@@ -1560,9 +1617,15 @@ function App() {
   }
   async function stopBatch() {
     try {
-      if (batchBusy) await cancelBatchProcessing();
-      else setBatchQueue(await cancelBatch());
-      setNotice(batchBusy ? "Cancelling batch after the current processing checkpoint…" : "Batch cancelled.");
+      if (batchBusy) {
+        batchCancelled.current = true;
+        setNotice("Cancelling batch after the current processing checkpoint…");
+        await cancelBatchProcessing();
+      }
+      else {
+        setBatchQueue(await cancelBatch());
+        setNotice("Batch cancelled.");
+      }
     } catch (error) {
       setNotice(`Could not cancel batch: ${String(error)}`);
     }
@@ -1595,8 +1658,12 @@ function App() {
       .map((item) => item.rawPath)
       .filter((path): path is string => Boolean(path));
     for (const path of paths) {
-      await persistence.current?.flush(`recipe:${path}`);
-      await persistence.current?.flush(`metadata:${path}`);
+      if (!await persistence.current?.flush(`recipe:${path}`) ||
+          !await persistence.current?.flush(`metadata:${path}`)) {
+        setContextMenu(null);
+        setNotice("Could not remove photos. Retry save before removing them.");
+        return;
+      }
     }
     if (isDesktop() && paths.length) {
       try {
@@ -2336,8 +2403,10 @@ function App() {
                       <button
                         className="subtle"
                         onClick={() => {
+                          preparationCancelled.current = true;
                           setProgress("Cancelling at the next checkpoint…");
-                          void cancelProcessing().catch((error) =>
+                          if (editorOperation.current === "preparing") return;
+                          void cancelProcessing(editorOperation.current).catch((error) =>
                             setNotice(String(error)),
                           );
                         }}
@@ -2712,11 +2781,13 @@ function App() {
                           change({ depth: { ...active.depth, range } });
                       }} /> : !processing && <button className="subtle" onClick={() => void addDepthMask()}>Create depth mask</button> : <>{!active.depth && <Slider
                       label="Feather"
+                      adjusting={setAdjusting}
                       value={active.feather}
                       change={(feather) => change({ feather })}
                     />}
                     <Slider
                       label="Blur"
+                      adjusting={setAdjusting}
                       value={active.blur}
                       change={(blur) => change({ blur })}
                     /></>}
@@ -2752,21 +2823,18 @@ function App() {
                   <label className="field-label">Denoise model</label>
                   <select
                     aria-label="Denoise model"
-                    value={
-                      isDesktop()
-                        ? active.modelId ||
-                          "hf:rawdenoise-okeinla"
-                        : active.modelId || "demo"
-                    }
+                    value={active.modelId || (isDesktop() ? defaultDenoiseId : "demo")}
                     onChange={(e) => change({ modelId: e.target.value })}
                   >
                     {isDesktop() ? (
                       <>
-                        <option value="">Select configured model</option>
-                        {!catalog.denoise.some((m) => m.id === "hf:rawdenoise-okeinla") && (
-                          <option value="hf:rawdenoise-okeinla">Okeinla (download on Update)</option>
+                        <option value={defaultDenoiseId}>
+                          Okeinla 1.1{catalog.denoise.some((m) => m.id === defaultDenoiseId && m.available) ? "" : " (download on Update or Export)"}
+                        </option>
+                        {active.modelId && active.modelId !== defaultDenoiseId && !catalog.denoise.some((m) => m.id === active.modelId) && (
+                          <option value={active.modelId}>{active.modelId} (missing)</option>
                         )}
-                        {catalog.denoise.map((m) => (
+                        {catalog.denoise.filter((m) => m.id !== defaultDenoiseId).map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name}
                             {m.available ? "" : " (missing)"}
@@ -2779,6 +2847,7 @@ function App() {
                   </select>
                   <Slider
                     label="Blend with denoised"
+                    adjusting={setAdjusting}
                     value={active.blend}
                     change={(blend) => change({ blend })}
                   />
@@ -2847,6 +2916,7 @@ function App() {
                   </div>
                   <Slider
                     label="Strength"
+                    adjusting={setAdjusting}
                     value={active.strength}
                     disabled={active.sharpen === "Off" || (active.sharpen === "AI" && exportKind === "cfa")}
                     change={(strength) => change({ strength })}
@@ -2901,7 +2971,7 @@ function App() {
                 </div>
                 <button
                   className="primary wide"
-                  disabled={processing || rawBusy}
+                  disabled={processing || rawBusy || batchBusy}
                   onClick={() => externalSession ? void updateProcessing(true, exportKind) : selectedRawCount > 1 ? void exportSelectedBatch() : void updateProcessing(true, exportKind)}
                 >
                   <ArrowDownToLine size={16} /> {externalSession?.mode === "batch" ? `Export batch to Darktable (${externalSession.sources.length})` : externalSession ? "Export and return to Darktable" : selectedRawCount > 1 ? `Export selected (${selectedRawCount})` : "Export DNG"}
@@ -2911,7 +2981,7 @@ function App() {
           </>
         )}
       </div>
-      {batchDialogOpen && (batchQueue || batchRecoveryError) && (
+      {batchDialogOpen && (batchBusy || batchQueue || batchRecoveryError) && (
         <div className="modal-backdrop" role="presentation">
           <section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-dialog-title">
             <div className="export-dialog-header">
@@ -3106,18 +3176,20 @@ function Slider({
   label,
   value,
   change,
+  adjusting,
   disabled = false,
 }: {
   label: string;
   value: number;
   change: (value: number) => void;
+  adjusting: (active: boolean) => void;
   disabled?: boolean;
 }) {
   return (
     <label className={`slider-field ${disabled ? "disabled" : ""}`}>
       <span>
         {label}
-        <output>{value}%</output>
+        <output>{Math.round(value)}%</output>
       </span>
       <input
         type="range"
@@ -3126,6 +3198,15 @@ function Slider({
         max="100"
         value={value}
         disabled={disabled}
+        onPointerDown={(event) => { if (event.button === 0) adjusting(true); }}
+        onLostPointerCapture={() => adjusting(false)}
+        onBlur={() => adjusting(false)}
+        onKeyDown={(event) => {
+          if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key))
+            adjusting(true);
+          else if (event.key === "Escape") adjusting(false);
+        }}
+        onKeyUp={() => adjusting(false)}
         onChange={(e) => change(+e.target.value)}
       />
     </label>

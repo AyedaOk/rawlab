@@ -1,4 +1,5 @@
 #include "PictureLibraryStore.h"
+#include "PictureRecipe.h"
 
 #include <QFileInfo>
 #include <QCryptographicHash>
@@ -44,20 +45,17 @@ QStringList PictureLibraryStore::addFiles(const QStringList &paths) const
 void PictureLibraryStore::removeFiles(const QStringList &paths) const
 {
   QStringList result = files();
-  for(const QString &path : paths) result.removeAll(normalizedPath(path));
   QSettings settings;
+  for(const QString &path : paths)
+  {
+    result.removeAll(normalizedPath(path));
+    settings.remove(metadataKey(path));
+  }
   settings.setValue(QStringLiteral("library/files"), result);
   settings.sync();
   if(settings.status() != QSettings::NoError) throw std::runtime_error{"Cannot save picture library"};
-}
 
-void PictureLibraryStore::removeMetadata(const QString &path) const
-{
-  QSettings settings;
-  settings.remove(metadataKey(path));
-  settings.sync();
-  if(settings.status() != QSettings::NoError)
-    throw std::runtime_error{"Cannot remove library metadata"};
+  for(const QString &path : paths) PictureRecipeStore{}.remove(path);
 }
 
 PictureLibraryMetadata PictureLibraryStore::metadata(const QString &path) const

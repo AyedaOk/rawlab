@@ -165,7 +165,8 @@ export const recomposeRaw = (path: string, recipe: unknown, highQuality: boolean
     resultId,
     output: null,
   });
-export const cancelProcessing = () => invoke("cancel_processing");
+export const cancelProcessing = (scope: "models" | "editor" | "external" | null = "models") =>
+  invoke("cancel_processing", { scope });
 export const supersedePreviews = () => invoke("supersede_previews");
 export type ExternalSession = {
   mode: 'single' | 'batch';
@@ -182,12 +183,12 @@ export async function processBatch(
   sources: string[],
   outputDirectory: string,
   recipes: unknown[],
-  highQuality: boolean,
+  cancelled: () => boolean,
   onProgress?: (status: BatchStatus) => void,
 ) {
   let status = await createBatch(sources, outputDirectory, recipes[0] ?? {}, recipes);
   onProgress?.(status);
-  status = await runBatch();
+  status = await (cancelled() ? cancelBatch() : runBatch());
   onProgress?.(status);
   return status;
 }

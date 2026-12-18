@@ -16,8 +16,7 @@ struct ProcessingSessionTest
     auto denoised = std::make_shared<rawlab::raw::RawImage>(source->width(), source->height(), std::move(samples), source->metadata());
     for(const auto &model : settings.denoiseModels)
     {
-      const auto key = session.sourceKey_ + ':' + ProcessingSession::fingerprint(model.path) + ':' + model.adapter
-        + ':' + settings.onnxProvider + ':' + QString::number(settings.onnxDeviceId) + ':' + settings.onnxRuntimeLibrary;
+      const auto key = session.sourceKey_ + ':' + ProcessingSession::modelKey(model, ProcessingSession::executionKey(settings));
       session.cacheImage(key, denoised);
     }
   }

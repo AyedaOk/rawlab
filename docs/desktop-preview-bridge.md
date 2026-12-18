@@ -10,10 +10,11 @@ Progress objects (`progress`, `total`) may precede the final result. Exceptions
 return an `error` object. Tauri owns the worker and a temporary cancellation marker;
 the worker checks it between stages and inference tiles. Closing stdin ends the worker.
 
-`ProcessingSession` retains up to two decoded sources within 256 MiB, denoise/sharpen
-CFA within 512 MiB, and SAM state. Cache keys include the source fingerprint, model
-version, adapter, and execution settings. The worker evicts unused Normal-sharpening
-results before model outputs and retains in-use CFA until a later insertion can evict it.
+`ProcessingSession` uses available memory to budget decoded sources, processed CFA,
+and RGB previews. It reuses ONNX sessions across photographs. Model changes and
+changes to execution settings invalidate the affected session. Image cache keys
+also include the source fingerprint. The worker evicts unused Smart blend and
+Normal sharpening results before model outputs.
 It reads the existing Qt ApplicationSettingsStore. Processing
 recipes use the frontend schema (layer blend/strength percentages, normalized mask
 marks, embedded SAM mask PNG) and convert through `RecipeAdapter`. Qt and Tauri share
@@ -33,6 +34,8 @@ temporary directory and sends `recipesPath` to the worker. The worker validates 
 array and copies it into the recovery snapshot before replying; Tauri then removes
 the temporary file. Depth maps can therefore exceed 16 MiB across a batch without
 exceeding the pipe request limit. Callers cannot supply their own staging path.
+Each queue operation reads the recipe snapshot once. During `batch_run`, the worker
+uses the same recipes for model verification and processing each photograph.
 
 `depth` runs the active Depth Anything V2 model on the oriented, unwarped RAW
 preview. It returns `key`, `png`, and `modelId`; Tauri adds `sourceVersion` and
@@ -61,7 +64,7 @@ Use the same 1024-pixel mask geometry as export. After controls settle, request
 `processed_preview` to compose CFA from cached model output and render the reference.
 Normal sharpening can generate a missing endpoint from cached denoised CFA.
 Interactive recomposition retains the current result ID. Source-detail requests compose
-CFA in 256-pixel tiles, then apply Lensfun to the requested region. A 512 MiB RGB cache
+CFA in 256-pixel tiles, then apply Lensfun to the requested region. The RGB cache
 holds overview endpoints and detail tiles; panning reuses overlapping tiles. Lensfun
 geometry uses a separate four-entry cache. Detail requests accept `quality`:
 `high` (default) uses AMaZE with aligned context crops; `fast` uses bilinear demosaicing.
