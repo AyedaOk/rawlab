@@ -17,9 +17,29 @@
 #include <QDataStream>
 #include <jxl/decode.h>
 #include <tiffio.h>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <string_view>
+
+bool hasLinearColorMetadata(TIFF *tif)
+{
+  char *model = nullptr;
+  std::uint32_t matrixCount = 0, neutralCount = 0, balanceCount = 0;
+  float *matrix = nullptr, *neutral = nullptr, *balance = nullptr;
+  std::uint16_t illuminant = 0;
+  return TIFFGetField(tif, TIFFTAG_UNIQUECAMERAMODEL, &model) && std::string_view{model} == "RawLab Linear sRGB"
+    && TIFFGetField(tif, TIFFTAG_COLORMATRIX1, &matrixCount, &matrix)
+    && matrixCount == 9 && std::abs(matrix[0] - 3.2404542f) < 0.001f
+    && TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT1, &illuminant) && illuminant == 21
+    && TIFFGetField(tif, TIFFTAG_ASSHOTNEUTRAL, &neutralCount, &neutral) && neutralCount == 3
+    && std::all_of(neutral, neutral + 3, [](float value) { return value == 1.0f; })
+    && TIFFGetField(tif, TIFFTAG_ANALOGBALANCE, &balanceCount, &balance) && balanceCount == 3
+    && std::all_of(balance, balance + 3, [](float value) { return value == 1.0f; })
+    && !TIFFGetField(tif, TIFFTAG_COLORMATRIX2, &matrixCount, &matrix)
+    && !TIFFGetField(tif, TIFFTAG_CALIBRATIONILLUMINANT2, &illuminant);
+}
 
 bool losslessJpegXlDng(const std::string &path, int width, int height,
                        const std::vector<std::uint16_t> &expected)
@@ -28,10 +48,11 @@ bool losslessJpegXlDng(const std::string &path, int width, int height,
   std::uint8_t *version = nullptr, *backwardVersion = nullptr;
   std::uint16_t ifdCount = 0;
   toff_t *ifds = nullptr;
-  if(!tif || !TIFFGetField(tif.get(), TIFFTAG_DNGVERSION, &version) || version[1] != 7
+  if(!tif || !hasLinearColorMetadata(tif.get())
+     || !TIFFGetField(tif.get(), TIFFTAG_DNGVERSION, &version) || version[1] != 7
      || !TIFFGetField(tif.get(), TIFFTAG_DNGBACKWARDVERSION, &backwardVersion) || backwardVersion[1] != 7
      || !TIFFGetField(tif.get(), TIFFTAG_SUBIFD, &ifdCount, &ifds) || ifdCount != 2
-     || !TIFFSetSubDirectory(tif.get(), ifds[0])) return false;
+     || !TIFFSetSubDirectory(tif.get(), ifds[0]) || !hasLinearColorMetadata(tif.get())) return false;
   std::uint16_t compression = 0, photometric = 0;
   std::uint32_t rowsPerStrip = 0;
   TIFFGetField(tif.get(), TIFFTAG_COMPRESSION, &compression);
@@ -242,15 +263,18 @@ int main(int argc, char **argv)
   std::uint32_t thumbnailWidth = 0, thumbnailHeight = 0;
   std::uint32_t thumbnailType = 0;
   std::uint16_t thumbnailCompression = 0, linearSubIfdCount = 0;
+  std::uint16_t thumbnailOrientation = 0;
   toff_t *linearSubIfds = nullptr;
   TIFFGetField(linear, TIFFTAG_IMAGEWIDTH, &thumbnailWidth);
   TIFFGetField(linear, TIFFTAG_IMAGELENGTH, &thumbnailHeight);
   TIFFGetField(linear, TIFFTAG_SUBFILETYPE, &thumbnailType);
   TIFFGetField(linear, TIFFTAG_COMPRESSION, &thumbnailCompression);
+  TIFFGetField(linear, TIFFTAG_ORIENTATION, &thumbnailOrientation);
   TIFFGetField(linear, TIFFTAG_SUBIFD, &linearSubIfdCount, &linearSubIfds);
   const bool linearThumbnailValid = thumbnailWidth > 0 && thumbnailWidth <= 320
     && thumbnailHeight > 0 && thumbnailHeight <= 320
     && thumbnailType == FILETYPE_REDUCEDIMAGE && thumbnailCompression == COMPRESSION_JPEG
+    && thumbnailOrientation == ORIENTATION_TOPLEFT && hasLinearColorMetadata(linear)
     && linearSubIfdCount == 2 && linearSubIfds;
   const toff_t linearMainOffset = linearThumbnailValid ? linearSubIfds[0] : 0;
   const toff_t linearDisplayOffset = linearThumbnailValid ? linearSubIfds[1] : 0;
@@ -259,27 +283,19 @@ int main(int argc, char **argv)
   std::uint16_t samplesPerPixel = 0, bitsPerSample = 0, photometric = 0;
    std::uint32_t width = 0, height = 0;
    std::uint16_t orientation = 0;
-   char *uniqueModel = nullptr;
-   std::uint32_t matrixCount = 0, neutralCount = 0, blackCount = 0, whiteCount = 0;
-   float *colorMatrix = nullptr, *neutral = nullptr, *blackLevel = nullptr;
+   std::uint32_t blackCount = 0, whiteCount = 0;
+   float *blackLevel = nullptr;
    std::uint32_t *whiteLevel = nullptr;
-   std::uint16_t illuminant = 0;
   TIFFGetField(linear, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
   TIFFGetField(linear, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
   TIFFGetField(linear, TIFFTAG_PHOTOMETRIC, &photometric);
    TIFFGetField(linear, TIFFTAG_IMAGEWIDTH, &width);
    TIFFGetField(linear, TIFFTAG_IMAGELENGTH, &height);
     TIFFGetField(linear, TIFFTAG_ORIENTATION, &orientation);
-   TIFFGetField(linear, TIFFTAG_UNIQUECAMERAMODEL, &uniqueModel);
-   TIFFGetField(linear, TIFFTAG_COLORMATRIX1, &matrixCount, &colorMatrix);
-   TIFFGetField(linear, TIFFTAG_ASSHOTNEUTRAL, &neutralCount, &neutral);
-   TIFFGetField(linear, TIFFTAG_CALIBRATIONILLUMINANT1, &illuminant);
    TIFFGetField(linear, TIFFTAG_BLACKLEVEL, &blackCount, &blackLevel);
    TIFFGetField(linear, TIFFTAG_WHITELEVEL, &whiteCount, &whiteLevel);
-   const bool linearMetadataValid = uniqueModel && QString::fromLatin1(uniqueModel) == "RawLab Linear sRGB"
-     && matrixCount == 9 && colorMatrix && std::abs(colorMatrix[0] - 3.2404542f) < 0.001f
-     && neutralCount == 3 && neutral && neutral[0] == 1.0f && neutral[1] == 1.0f && neutral[2] == 1.0f
-     && illuminant == 21 && blackCount == 3 && blackLevel && blackLevel[0] == 0.0f
+   const bool linearMetadataValid = hasLinearColorMetadata(linear)
+     && blackCount == 3 && blackLevel && blackLevel[0] == 0.0f
      && whiteCount == 3 && whiteLevel && whiteLevel[0] == 65535;
     const auto linearPixels = linearDngSamples(linearOutput.toStdString(), width, height);
     const bool linearPixelsValid = std::any_of(linearPixels.begin(), linearPixels.end(),
@@ -375,6 +391,8 @@ int main(int argc, char **argv)
   for(std::size_t i = 0; i < jpegXlCfa.size(); ++i) jpegXlCfa[i] = (i * 37) % 4096;
   auto jpegXlMetadata = brightMetadata;
   jpegXlMetadata.activeArea = {0, 0, 64, 270};
+  jpegXlMetadata.colorMatrix2 = metadata.colorMatrix1;
+  jpegXlMetadata.calibrationIlluminant2 = 17;
   const rawlab::raw::RawImage jpegXlImage{64, 270, std::move(jpegXlCfa), jpegXlMetadata};
   const auto jpegXlPath = directory.filePath("jpeg-xl.dng").toStdString();
   const auto referencePath = directory.filePath("jpeg-xl-reference.dng").toStdString();

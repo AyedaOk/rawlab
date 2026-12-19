@@ -123,7 +123,16 @@ void setJpegXlDngVersion(TIFF *tif)
   TIFFSetField(tif, TIFFTAG_DNGBACKWARDVERSION, version);
 }
 
-void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata, bool jpegXl)
+void setImageOrientation(TIFF *tif, int flip)
+{
+  std::uint16_t orientation = ORIENTATION_TOPLEFT;
+  if(flip == 3) orientation = ORIENTATION_BOTRIGHT;
+  else if(flip == 5) orientation = ORIENTATION_LEFTBOT;
+  else if(flip == 6) orientation = ORIENTATION_RIGHTTOP;
+  TIFFSetField(tif, TIFFTAG_ORIENTATION, orientation);
+}
+
+void writeLinearRgbMetadata(TIFF *tif, bool jpegXl)
 {
   const std::uint8_t dngVersion[4] = {1, 4, 0, 0};
   const std::uint8_t backwardVersion[4] = {1, 2, 0, 0};
@@ -133,11 +142,6 @@ void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata, bool jp
   TIFFSetField(tif, TIFFTAG_MAKE, "RawLab");
   TIFFSetField(tif, TIFFTAG_MODEL, "Linear sRGB");
   TIFFSetField(tif, TIFFTAG_UNIQUECAMERAMODEL, "RawLab Linear sRGB");
-  std::uint16_t orientation = ORIENTATION_TOPLEFT;
-  if(metadata.flip == 3) orientation = ORIENTATION_BOTRIGHT;
-  else if(metadata.flip == 5) orientation = ORIENTATION_LEFTBOT;
-  else if(metadata.flip == 6) orientation = ORIENTATION_RIGHTTOP;
-  TIFFSetField(tif, TIFFTAG_ORIENTATION, orientation);
   const float whitePoint[2] = {0.3127f, 0.3290f};
   TIFFSetField(tif, TIFFTAG_WHITEPOINT, whitePoint);
   // Linear export pixels have already been white-balanced and transformed from
@@ -155,8 +159,6 @@ void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata, bool jp
                static_cast<std::uint32_t>(unity.size()), unity.data());
   TIFFSetField(tif, TIFFTAG_ANALOGBALANCE,
                static_cast<std::uint32_t>(unity.size()), unity.data());
-  if(!metadata.description.empty()) TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION,
-                                                   metadata.description.c_str());
 }
 
 std::uint16_t quantizeLinearRgb(float value)
@@ -351,7 +353,17 @@ toff_t writeExifDirectory(TIFF *tif, const raw::RawMetadata &metadata)
   return offset;
 }
 
-void setSharedMetadata(TIFF *tif, const raw::RawMetadata &metadata, const toff_t exifOffset)
+void setFileMetadata(TIFF *tif, const raw::RawMetadata &metadata, const toff_t exifOffset)
+{
+  if(!metadata.artist.empty()) TIFFSetField(tif, TIFFTAG_ARTIST, metadata.artist.c_str());
+  if(!metadata.description.empty()) TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, metadata.description.c_str());
+  if(exifOffset != 0) TIFFSetField(tif, TIFFTAG_EXIFIFD, exifOffset);
+  const float baselineExposure = metadata.baselineExposureEv && std::isfinite(*metadata.baselineExposureEv)
+    ? static_cast<float>(*metadata.baselineExposureEv) : 0.0f;
+  TIFFSetField(tif, TIFFTAG_BASELINEEXPOSURE, baselineExposure);
+}
+
+void setCfaMetadata(TIFF *tif, const raw::RawMetadata &metadata, const toff_t exifOffset)
 {
   const std::uint8_t dngVersion[4] = {1, 4, 0, 0};
   const std::uint8_t dngBackwardVersion[4] = {1, 2, 0, 0};
@@ -362,12 +374,7 @@ void setSharedMetadata(TIFF *tif, const raw::RawMetadata &metadata, const toff_t
                metadata.model.empty() ? "Synthetic Bayer CFA" : metadata.model.c_str());
   TIFFSetField(tif, TIFFTAG_UNIQUECAMERAMODEL,
                metadata.model.empty() ? "RawLab Synthetic Bayer CFA" : metadata.model.c_str());
-  if(!metadata.artist.empty()) TIFFSetField(tif, TIFFTAG_ARTIST, metadata.artist.c_str());
-  if(!metadata.description.empty())
-  {
-    TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, metadata.description.c_str());
-  }
-  if(exifOffset != 0) TIFFSetField(tif, TIFFTAG_EXIFIFD, exifOffset);
+  setFileMetadata(tif, metadata, exifOffset);
   TIFFSetField(tif, TIFFTAG_ASSHOTNEUTRAL,
                static_cast<std::uint32_t>(metadata.asShotNeutral.size()),
                metadata.asShotNeutral.data());
@@ -382,9 +389,6 @@ void setSharedMetadata(TIFF *tif, const raw::RawMetadata &metadata, const toff_t
   }
   if(metadata.forwardMatrix1) TIFFSetField(tif, 50964, 9u, metadata.forwardMatrix1->data());
   if(metadata.forwardMatrix2) TIFFSetField(tif, 50965, 9u, metadata.forwardMatrix2->data());
-  const float baselineExposure = metadata.baselineExposureEv && std::isfinite(*metadata.baselineExposureEv)
-    ? static_cast<float>(*metadata.baselineExposureEv) : 0.0f;
-  TIFFSetField(tif, TIFFTAG_BASELINEEXPOSURE, baselineExposure);
 }
 
 void setResolution(TIFF *tif, const raw::RawMetadata &metadata)
@@ -398,8 +402,6 @@ void setResolution(TIFF *tif, const raw::RawMetadata &metadata)
 }
 
 void setJpegPreviewFields(TIFF *tif, const JpegPreview &preview,
-                          const raw::RawMetadata *metadata,
-                          const toff_t exifOffset,
                           const std::uint16_t subIfdCount)
 {
   TIFFSetField(tif, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
@@ -413,7 +415,6 @@ void setJpegPreviewFields(TIFF *tif, const JpegPreview &preview,
   TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
   TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(preview.height));
   TIFFSetField(tif, TIFFTAG_PREVIEWCOLORSPACE, static_cast<std::uint32_t>(2));
-  if(metadata) setSharedMetadata(tif, *metadata, exifOffset);
   std::array<toff_t, 2> offsets{};
   if(subIfdCount > 0) TIFFSetField(tif, TIFFTAG_SUBIFD, subIfdCount, offsets.data());
 }
@@ -536,14 +537,15 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
 
     if(canonical)
     {
-      setJpegPreviewFields(tif, previews->thumbnail, &metadata, exifOffset, 2);
+      setJpegPreviewFields(tif, previews->thumbnail, 2);
+      setCfaMetadata(tif, metadata, exifOffset);
       setResolution(tif, metadata);
       writeJpegStrip(tif, previews->thumbnail);
       requireTiffOk(TIFFWriteDirectory(tif), "DNG thumbnail directory");
       TIFFCreateDirectory(tif);
       registerDngFields(tif);
     }
-    else setSharedMetadata(tif, metadata, exifOffset);
+    else setCfaMetadata(tif, metadata, exifOffset);
     setResolution(tif, metadata);
 
     TIFFSetField(tif, TIFFTAG_SUBFILETYPE, static_cast<std::uint32_t>(0));
@@ -555,11 +557,7 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
     TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_CFA);
     TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
     TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
-    std::uint16_t orientation = ORIENTATION_TOPLEFT;
-    if(metadata.flip == 3) orientation = ORIENTATION_BOTRIGHT;
-    else if(metadata.flip == 5) orientation = ORIENTATION_LEFTBOT;
-    else if(metadata.flip == 6) orientation = ORIENTATION_RIGHTTOP;
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, orientation);
+    setImageOrientation(tif, metadata.flip);
     TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(image.height()));
 
     const std::uint16_t cfaRepeatDim[2] = { 2, 2 };
@@ -641,7 +639,7 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
     {
       TIFFCreateDirectory(tif);
       registerDngFields(tif);
-      setJpegPreviewFields(tif, previews->display, nullptr, 0, 0);
+      setJpegPreviewFields(tif, previews->display, 0);
       setResolution(tif, metadata);
       writeJpegStrip(tif, previews->display);
       requireTiffOk(TIFFWriteDirectory(tif), "DNG display preview directory");
@@ -685,17 +683,21 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
     if(TIFFCreateDirectory(tif) != 0)
       throw std::runtime_error{"Could not create linear RGB DNG image directory"};
     registerDngFields(tif);
+    setFileMetadata(tif, image.metadata(), exifOffset);
     if(canonical)
     {
-      setJpegPreviewFields(tif, previews->thumbnail, &image.metadata(), exifOffset, 2);
-      if(jpegXl) setJpegXlDngVersion(tif);
+      setJpegPreviewFields(tif, previews->thumbnail, 2);
+      writeLinearRgbMetadata(tif, jpegXl);
       setResolution(tif, image.metadata());
       writeJpegStrip(tif, previews->thumbnail);
       requireTiffOk(TIFFWriteDirectory(tif), "linear RGB DNG thumbnail directory");
       TIFFCreateDirectory(tif);
       registerDngFields(tif);
     }
-    writeLinearRgbMetadata(tif, image.metadata(), jpegXl);
+    writeLinearRgbMetadata(tif, jpegXl);
+    setImageOrientation(tif, image.metadata().flip);
+    if(canonical && !image.metadata().description.empty())
+      TIFFSetField(tif, TIFFTAG_IMAGEDESCRIPTION, image.metadata().description.c_str());
     setResolution(tif, image.metadata());
     TIFFSetField(tif, TIFFTAG_SUBFILETYPE, static_cast<std::uint32_t>(0));
     TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(width));
@@ -740,7 +742,7 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
     {
       TIFFCreateDirectory(tif);
       registerDngFields(tif);
-      setJpegPreviewFields(tif, previews->display, nullptr, 0, 0);
+      setJpegPreviewFields(tif, previews->display, 0);
       setResolution(tif, image.metadata());
       writeJpegStrip(tif, previews->display);
       requireTiffOk(TIFFWriteDirectory(tif), "linear RGB DNG display preview directory");
