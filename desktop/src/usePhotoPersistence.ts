@@ -57,8 +57,8 @@ export const initialLayer = (): Layer => ({
   id: 0,
   name: "Global",
   enabled: true,
-  blend: 75,
-  blendMode: "original",
+  blend: 50,
+  blendMode: "smart",
   sharpen: "Off",
   strength: 30,
   feather: 0,
@@ -66,6 +66,18 @@ export const initialLayer = (): Layer => ({
   inverted: false,
   showMask: true,
 });
+
+export function restoreLayer(value: unknown, index: number): Layer {
+  const layer = (value ?? {}) as Partial<Layer>;
+  return {
+    ...initialLayer(), id: index, ...layer,
+    // Keep the defaults used by older recipes that omitted these fields.
+    blend: layer.blend ?? 75,
+    blendMode: layer.blendMode ?? "original",
+    marks: Array.isArray(layer.marks) ? layer.marks : [],
+    points: Array.isArray(layer.points) ? layer.points : [],
+  };
+}
 
 export function usePhotoPersistence({
   photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession,
@@ -221,7 +233,7 @@ export function usePhotoPersistence({
         if (!recipe) return readPhotoRecipe(photo, photo.rawPath!, cancelled);
         loadedRecipes.current.add(id);
         setPhotos((items) => items.map((item) => item.id === id ? {
-          ...item, layers: recipe.layers.map((layer, index) => ({ ...initialLayer(), id: index, ...(layer as Partial<Layer>) })),
+          ...item, layers: recipe.layers.map(restoreLayer),
           highlights: recipe.highlights !== false, sharpenModelId: recipe.sharpenModelId,
           chromaticAberration: recipe.chromaticAberration === true,
           lensCorrection: recipe.lensCorrection === true,
@@ -282,10 +294,7 @@ export function usePhotoPersistence({
         || recipeLoadTokens.current.get(id) !== token || cancelled()) return;
       flushSync(() => setPhotos((items) => items.map((item) => item.id === id && item.rawPath === path ? {
         ...item,
-        layers: stored.layers.map((layer, index) => {
-          const storedLayer = layer as Partial<Layer>;
-          return { ...initialLayer(), id: index, ...storedLayer, marks: Array.isArray(storedLayer.marks) ? storedLayer.marks : [], points: Array.isArray(storedLayer.points) ? storedLayer.points : [] };
-        }),
+        layers: stored.layers.map(restoreLayer),
         highlights: stored.highlights !== false,
         chromaticAberration: stored.chromaticAberration === true,
         lensCorrection: stored.lensCorrection === true,

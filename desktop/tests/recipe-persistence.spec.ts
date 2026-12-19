@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 test('restoration is per-photo and switching flushes the previous recipe', async ({page}) => {
   await page.addInitScript(() => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
-    const recipe = (model: string, blend: number) => ({sharpenModelId:model,highlights:true,layers:[{id:0,name:'Global',enabled:true,modelId:'denoise',blend,blendMode:'smart',sharpen:'AI',strength:30.000001907348633,marks:[],points:[]}]});
-    const recipes: Record<string, unknown> = {'/photos/a.ARW':recipe('sharp-a',17),'/photos/b.ARW':recipe('sharp-b',29)};
+    const recipe = (model: string, blend: number, blendMode?: string) => ({sharpenModelId:model,highlights:true,layers:[{id:0,name:'Global',enabled:true,modelId:'denoise',blend,blendMode,sharpen:'AI',strength:30.000001907348633,marks:[],points:[]}]});
+    const recipes: Record<string, unknown> = {'/photos/a.ARW':recipe('sharp-a',17,'smart'),'/photos/b.ARW':recipe('sharp-b',29)};
     const loads: string[] = [];
     (window as any).__recipeLoads = loads;
     const saves: any[] = [];
@@ -30,7 +30,7 @@ test('restoration is per-photo and switching flushes the previous recipe', async
   expect(await loads()).toEqual([]);
   await page.getByRole('button',{name:'Select a.ARW',exact:true}).dblclick();
   await page.getByRole('button',{name:'Linear RGB',exact:true}).click();
-  await expect(page.getByLabel('Blend mode')).toHaveValue('smart');
+  await expect(page.getByRole('button',{name:'Smart blend'})).toHaveAttribute('aria-pressed','true');
   await expect(page.getByLabel('Denoise model')).toHaveValue('denoise');
   await expect(page.locator('output').filter({hasText:'30%'})).toHaveCount(1);
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-a');
@@ -38,6 +38,8 @@ test('restoration is per-photo and switching flushes the previous recipe', async
   await page.getByRole('slider',{name:'Blend with denoised'}).fill('63');
   await page.getByRole('button',{name:'Edit b.ARW',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-b');
+  await expect(page.getByRole('button',{name:'Original blend'})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('slider',{name:'Blend with denoised'})).toHaveValue('29');
   await expect.poll(() => page.evaluate(() => (window as any).__recipeSaves.filter((save:any)=>save.path==='/photos/a.ARW').length)).toBe(1);
   expect(await page.evaluate(() => (window as any).__recipeSaves.find((save:any)=>save.path==='/photos/a.ARW').recipe.layers[0].blend)).toBe(63);
   await page.getByRole('button',{name:'Edit a.ARW',exact:true}).click();

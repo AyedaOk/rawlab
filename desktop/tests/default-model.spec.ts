@@ -45,7 +45,8 @@ test(`Update downloads and retries Okeinla ${startsInstalled ? 'removed after st
   await expect(model).toHaveValue('hf:rawdenoise-okeinla-v1.1');
   await expect(model.locator('option').first()).toHaveText(startsInstalled ? 'Okeinla 1.1' : 'Okeinla 1.1 (download on Update or Export)');
   if (startsInstalled) await page.evaluate(() => (window as any).__removeModel());
-  await expect(page.getByLabel('Blend mode')).toHaveValue('original');
+  await expect(page.getByRole('button', {name:'Smart blend'})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('slider', {name:'Blend with denoised'})).toHaveValue('50');
   await page.getByRole('button',{name:'Update',exact:true}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__modelCalls)).toEqual(['download']);
   await expect(page.getByRole('button',{name:'Update',exact:true})).toBeEnabled();

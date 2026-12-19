@@ -33,7 +33,7 @@ import BatchDialog from "./BatchDialog";
 import { useLibrary } from "./useLibrary";
 import IconButton from "./IconButton";
 import { useViewport } from "./useViewport";
-import { initialLayer, type Layer } from "./usePhotoPersistence";
+import { initialLayer, restoreLayer, type Layer } from "./usePhotoPersistence";
 import { Section, Slider } from "./AdjustmentControls";
 import { useRecipeHistory } from "./useRecipeHistory";
 import { useMaskEditor } from "./useMaskEditor";
@@ -81,7 +81,7 @@ function App() {
       try {
         const loaded = await loadPreset(name);
         const recipe = loaded.recipe;
-        if (recipe && Array.isArray(recipe.layers)) shared.push({ ...recipe, name, layers: recipe.layers.map((layer) => ({ ...initialLayer(), ...(layer as Partial<Layer>) })), highlights: recipe.highlights !== false });
+        if (recipe && Array.isArray(recipe.layers)) shared.push({ ...recipe, name, layers: recipe.layers.map(restoreLayer), highlights: recipe.highlights !== false });
       } catch {
         // Keep the remaining presets available if one legacy entry is invalid.
       }
@@ -113,10 +113,7 @@ function App() {
             )
             .map((p) => ({
               ...p,
-              layers: p.layers.map((l: Partial<Layer>) => ({
-                ...initialLayer(),
-                ...l,
-              })),
+              layers: p.layers.map(restoreLayer),
             }))
         : [];
     } catch {
@@ -662,10 +659,7 @@ function App() {
                                   if (request !== presetRequest.current || revision !== persistence.recipeRevision(photo.id)) return;
                                   const source = recipe && Array.isArray(recipe.layers) ? recipe : p;
                                   patchPhoto({
-                                    layers: source.layers.map((layer, index) => {
-                                      const storedLayer = layer as Partial<Layer>;
-                                      return { ...initialLayer(), id: index, ...storedLayer, marks: Array.isArray(storedLayer.marks) ? storedLayer.marks : [], points: Array.isArray(storedLayer.points) ? storedLayer.points : [] };
-                                    }),
+                                    layers: source.layers.map(restoreLayer),
                                      highlights: source.highlights !== false,
                                      chromaticAberration: source.chromaticAberration === true,
                                      lensCorrection: source.lensCorrection === true,
@@ -774,11 +768,20 @@ function App() {
                     value={active.blend}
                     change={(blend) => change({ blend })}
                   />
-                  <select aria-label="Blend mode" value={active.blendMode ?? "original"}
-                    onChange={(event) => change({ blendMode: event.target.value as "original" | "smart" })}>
-                    <option value="original">Original blend</option>
-                    <option value="smart">Smart blend</option>
-                  </select>
+                  <div className="segmented" role="group" aria-label="Blend mode">
+                    {(["original", "smart"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        className={active.blendMode === mode ? "chosen" : ""}
+                        aria-pressed={active.blendMode === mode}
+                        onClick={() => {
+                          if (active.blendMode !== mode) change({ blendMode: mode });
+                        }}
+                      >
+                        {mode === "smart" ? "Smart blend" : "Original blend"}
+                      </button>
+                    ))}
+                  </div>
                   <div className="field-label">Preserve highlights</div>
                   <div
                     className="segmented"

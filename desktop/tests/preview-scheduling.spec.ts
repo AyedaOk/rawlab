@@ -242,7 +242,9 @@ test('Normal sharpening starts automatically and keeps the detail tile during st
   await expect(status).toHaveCount(0);
 
   await page.getByRole('switch',{name:'High Quality'}).click();
-  await page.getByLabel('Blend mode').selectOption('smart');
+  await page.getByRole('button',{name:'Original blend'}).click();
+  await expect(page.getByRole('button',{name:'Original blend'})).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('button',{name:'Smart blend'}).click();
   await expect(status).toHaveCount(0);
   const blend = page.getByRole('slider',{name:'Blend with denoised'});
   const requests = () => page.evaluate(() => (window as any).__sharpCalls.filter((c:any) =>

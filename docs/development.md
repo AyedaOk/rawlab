@@ -45,7 +45,8 @@ Blend each local layer between original and denoised CFA before applying its mas
 over the lower layers. At 0%, restore original pixels inside the mask; use mask
 coverage alone for composition, including fades and inversion.
 
-New layers use Okeinla 1.1 and Original blend. Smart blend estimates brightness
+New layers use Okeinla 1.1 and Smart Blend at 50%. Older recipes that omit the
+blend mode keep Original Blend. Smart blend estimates brightness
 and color from the white-balanced difference between original and denoised CFA.
 It retains more brightness detail where same-color gradients agree at two scales.
 Cache this base per source and model before sharpening. Blend changes reuse it.
