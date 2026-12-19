@@ -325,14 +325,14 @@ LinearRawPreview renderLinearRawPreview(const raw::RawImage &source, const int m
   const bool fullDemosaic = quality == PreviewQuality::High && scale > 0.5f;
   const std::vector<CameraRgb> amaze = fullDemosaic
     ? demosaicAmaze(source, area) : std::vector<CameraRgb>{};
-  std::vector<std::array<float, 3>> linear(static_cast<std::size_t>(width)
-                                           * static_cast<std::size_t>(height));
-  parallelRows(height, linear.size(), [&](const int begin, const int end, const int worker) {
-    (void)worker;
+  const auto pixelCount = static_cast<std::size_t>(width) * height;
+  LinearRawPreview preview{width, height, std::vector<float>(pixelCount * 3U), geometry};
+  parallelRows(height, pixelCount, [&](const int begin, const int end, int) {
     for(int y = begin; y < end; ++y)
     {
       for(int x = 0; x < width; ++x)
       {
+        auto *output = preview.pixels.data() + (static_cast<std::size_t>(y) * width + x) * 3U;
         if(fullDemosaic)
         {
           // Integrate the whole pixel footprint in linear camera RGB. Four
@@ -355,7 +355,8 @@ LinearRawPreview renderLinearRawPreview(const raw::RawImage &source, const int m
               total += weight;
             }
           for(float &c : camera) c /= std::max(total, 1e-12f);
-          linear[static_cast<std::size_t>(y) * width + x] = cameraToSrgb(source.metadata(), camera, true);
+          const auto rgb = cameraToSrgb(source.metadata(), camera, true);
+          std::copy(rgb.begin(), rgb.end(), output);
           continue;
         }
         const int samplesPerAxis = 1;
@@ -384,16 +385,11 @@ LinearRawPreview renderLinearRawPreview(const raw::RawImage &source, const int m
         }
         const float sampleScale = 1.0f / static_cast<float>(samplesPerAxis * samplesPerAxis);
         for(float &channel : rgb) channel *= sampleScale;
-        linear[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-               + static_cast<std::size_t>(x)] = rgb;
+        std::copy(rgb.begin(), rgb.end(), output);
       }
     }
   });
 
-  LinearRawPreview preview{width, height, {}, geometry};
-  preview.pixels.reserve(linear.size() * 3U);
-  for(const auto &pixel : linear)
-    preview.pixels.insert(preview.pixels.end(), pixel.begin(), pixel.end());
   return preview;
 }
 
@@ -403,26 +399,15 @@ RawPreview renderRawPreview(const raw::RawImage &source, const int maxDimension,
   const auto linearPreview = renderLinearRawPreview(source, maxDimension, quality);
   const int width = linearPreview.width;
   const int height = linearPreview.height;
-  std::vector<std::array<float, 3>> linear(static_cast<std::size_t>(width) * height);
-  for(std::size_t i = 0; i < linear.size(); ++i)
-    std::copy_n(linearPreview.pixels.begin() + static_cast<std::ptrdiff_t>(i * 3U), 3, linear[i].begin());
   RgbImage preview;
   preview.width = width;
   preview.height = height;
   preview.pixels.resize(linearPreview.pixels.size());
-  parallelRows(height, linear.size(), [&](const int begin, const int end, int) {
-    for(int y = begin; y < end; ++y)
-    {
-      for(int x = 0; x < width; ++x)
-      {
-        const std::size_t i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-                              + static_cast<std::size_t>(x);
-        std::array<float, 3> rgb = linear[i];
-        preview.pixels[3 * i] = displayByte(rgb[0]);
-        preview.pixels[3 * i + 1] = displayByte(rgb[1]);
-        preview.pixels[3 * i + 2] = displayByte(rgb[2]);
-      }
-    }
+  const auto stride = static_cast<std::size_t>(width) * 3U;
+  parallelRows(height, linearPreview.pixels.size() / 3U, [&](const int begin, const int end, int) {
+    std::transform(linearPreview.pixels.data() + begin * stride,
+                   linearPreview.pixels.data() + end * stride,
+                   preview.pixels.data() + begin * stride, displayByte);
   });
   return RawPreview{std::move(preview), linearPreview.geometry};
 }
