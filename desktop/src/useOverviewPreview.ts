@@ -271,7 +271,7 @@ export function useOverviewPreview({
       if (!current()) return;
       const preview = after;
       setDraftPreview(null);
-      setPhotos((items) => items.map((item) => item.id === photo.id ? {
+      setPhotos((items) => items.map((item) => item.id === photo.id && item.processed?.resultId === processed.resultId ? {
         ...item, dirty: false, processed: {
           url: `data:image/png;base64,${preview.png}`,
           before: preview.before ? `data:image/png;base64,${preview.before}` : processed.before,
@@ -284,6 +284,12 @@ export function useOverviewPreview({
     const timer = window.setTimeout(() => {
       void refresh().catch((error) => {
         if (current()) {
+          if (processed && String(error).includes("Processed result is stale or was evicted")) {
+            setPhotos((items) => items.map((item) =>
+              item.id === photo.id && item.processed?.resultId === processed.resultId
+                ? { ...item, processed: undefined, dirty: true } : item));
+            return;
+          }
           setFailedPreviewKey(activePreviewKey);
           setRawError(String(error));
         }

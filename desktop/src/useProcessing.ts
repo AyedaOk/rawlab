@@ -52,6 +52,9 @@ export function useProcessing({
   const { rawView, setRawError, previewDimension } = preview;
   const rawViewRef = useRef(rawView);
   rawViewRef.current = rawView;
+  const activeId = useRef(photo.id);
+  activeId.current = photo.id;
+  const lastProcessedId = useRef<number | undefined>(undefined);
   const processingRequest = useRef(false);
   const preparationCancelled = useRef(false);
   const editorOperation = useRef<"editor" | "external" | "preparing" | null>(null);
@@ -158,6 +161,9 @@ export function useProcessing({
         setNotice(`DNG exported: ${result.output}`);
         if (externalSession?.mode === "single") await finishSavedExternal(0);
       } else {
+        // Match the worker's two-result limit, protecting a photo opened mid-request.
+        const keepId = activeId.current === id ? lastProcessedId.current : activeId.current;
+        lastProcessedId.current = id;
         setPhotos((ps) =>
           ps.map((p) =>
             p.id === id
@@ -167,7 +173,8 @@ export function useProcessing({
                     JSON.stringify(recipeFor(p, outputKind)) !== key ||
                     Boolean(
                       result.sourceVersion &&
-                      rawViewRef.current?.sourceVersion &&
+                      rawViewRef.current?.id === id &&
+                      rawViewRef.current.sourceVersion &&
                       result.sourceVersion !== rawViewRef.current.sourceVersion,
                     ),
                   processed: {
@@ -180,7 +187,7 @@ export function useProcessing({
                     sourceVersion: result.sourceVersion,
                   },
                 }
-              : p,
+              : p.processed && p.id !== keepId ? { ...p, processed: undefined, dirty: true } : p,
           ),
         );
         setNotice("Processing complete. Before / After compares original and processed RAW.");
