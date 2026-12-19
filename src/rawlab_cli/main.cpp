@@ -27,6 +27,17 @@ void usage()
             << "  rawlab mask <preview.png> <mask.png> --encoder <encoder.onnx> --decoder <decoder.onnx> [--point x y] [--negative-point x y]\n";
 }
 
+void writeOutput(const char *path, const auto &write)
+{
+  QTemporaryFile temporary{QString::fromLocal8Bit(path) + ".rawlab-XXXXXX"};
+  if(!temporary.open()) throw std::runtime_error{"Cannot create temporary output"};
+  temporary.close();
+  const auto staged = temporary.fileName().toStdString();
+  write(staged);
+  rawlab::dng::publish(staged, path);
+  temporary.setAutoRemove(false);
+}
+
 struct ProcessOptions
 {
   std::filesystem::path denoise;
@@ -170,10 +181,13 @@ int main(const int argc, char **argv)
     if(command == "mask" && argc >= 5)
     {
       const MaskOptions options = parseMaskOptions(argc, argv);
+      if(std::filesystem::exists(std::filesystem::symlink_status(argv[3])))
+        throw std::runtime_error{"Choose a new mask path; existing files are not overwritten"};
       const auto preview = rawlab::image::readRgbPng(std::filesystem::path{argv[2]});
       rawlab::ai::Sam2Segmenter segmenter{options.encoder, options.decoder};
       segmenter.encode(preview);
-      rawlab::image::writeMaskPng(std::filesystem::path{argv[3]}, segmenter.segment(options.points));
+      const auto mask = segmenter.segment(options.points);
+      writeOutput(argv[3], [&](const auto &path) { rawlab::image::writeMaskPng(path, mask); });
       std::cout << "Wrote SAM mask PNG: " << argv[3] << '\n';
       return 0;
     }
@@ -197,11 +211,7 @@ int main(const int argc, char **argv)
             rawlab::image::readMaskPng(options.mask),
             {options.blend, options.clippedHighlights, true}, progress);
       }
-      QTemporaryFile temporary{QString::fromLocal8Bit(argv[3]) + ".rawlab-XXXXXX"};
-      if(!temporary.open()) throw std::runtime_error{"Cannot create temporary DNG"};
-      temporary.close();
-      rawlab::dng::TiffDngWriter{}.writeCfaDng(temporary.fileName().toStdString(), output);
-      rawlab::dng::publish(temporary.fileName().toStdString(), destination);
+      writeOutput(argv[3], [&](const auto &path) { rawlab::dng::TiffDngWriter{}.writeCfaDng(path, output); });
       std::cout << "Wrote Bayer CFA DNG: " << argv[3] << '\n';
       return 0;
     }

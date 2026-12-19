@@ -91,6 +91,8 @@ target_include_directories(rawlab_export_safety_test PRIVATE ${CMAKE_SOURCE_DIR}
 target_link_libraries(rawlab_export_safety_test PRIVATE rawlab::desktop_support Qt6::Gui)
 rawlab_enable_warnings(rawlab_export_safety_test)
 add_test(NAME rawlab_export_safety_test COMMAND rawlab_export_safety_test $<TARGET_FILE:rawlab_cli>)
+add_test(NAME rawlab_mask_safety_test COMMAND ${CMAKE_COMMAND}
+  -DCLI=$<TARGET_FILE:rawlab_cli> -P ${CMAKE_CURRENT_SOURCE_DIR}/mask_safety.cmake)
 add_test(
   NAME rawlab_process_requires_denoise
   COMMAND $<TARGET_FILE:rawlab_cli> process unused.raw unused.dng --blend 1.0
