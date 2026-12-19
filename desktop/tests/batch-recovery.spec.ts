@@ -75,7 +75,7 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
           if(op==='recipe_load') {
             if(args.request.path===paths[1]) return released
               ? {outcome:'invalid',recipe:null,error:'Unreadable recipe'}
-              : new Promise(resolve=>{resolveSecond=resolve;});
+              : new Promise(resolve=>{resolveSecond=resolve; (window as any).loadingSecond=true;});
             return {outcome:'loaded',recipe:{layers:[{id:0,blend:21,modelId:'hf:rawdenoise-okeinla'}]}};
           }
           if(op==='model_download') {
@@ -99,6 +99,7 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
   await page.getByRole('button',{name:'Select b.ARW',exact:true}).click({modifiers:['Control']});
   await page.getByRole('button',{name:'Edit',exact:true}).click();
   await page.getByRole('button',{name:'Export selected (2)',exact:true}).click();
+  await page.waitForFunction(()=>(window as any).loadingSecond);
   expect(await page.evaluate(()=>(window as any).batchRecipes.length)).toBe(0);
   await page.evaluate(()=>(window as any).resolveSecond());
   if(failed) {

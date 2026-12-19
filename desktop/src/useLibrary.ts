@@ -43,8 +43,9 @@ export function useLibrary({
   const [library, setLibrary] = useState(true);
   const thumbnails = useRef(new Set<number>());
   const readingThumbnail = useRef(false);
-  const libraryRef = useRef(library);
-  libraryRef.current = library;
+  const thumbnailSession = useRef(0);
+  const [thumbnailPass, setThumbnailPass] = useState(0);
+  useEffect(() => () => { thumbnailSession.current++; }, [library]);
   const selectionAnchor = useRef<number | null>(null);
   const [externalSession, setExternalSession] = useState<ExternalSession | null>(null);
   const photosRef = useRef(photos);
@@ -122,32 +123,59 @@ export function useLibrary({
   const selectedPhotos = useMemo(() => Array.from(selection, id => byId.get(id))
     .filter((item): item is Photo => Boolean(item?.rawPath)), [selection, byId]);
 
+  const latestById = useRef(byId);
+  latestById.current = byId;
   useEffect(() => {
-    if (!library || readingThumbnail.current) return;
-    for (const id of thumbnails.current) {
-      thumbnails.current.delete(id);
-      const raw = byId.get(id);
-      if (!raw?.rawPath || raw.url !== "/raw-placeholder.svg") continue;
-      readingThumbnail.current = true;
-      void renderRaw(raw.rawPath, false, 400, true).then(preview => {
-        readingThumbnail.current = false;
-        setPhotos(items => items.map(item => item.id === id && item.url === raw.url ? {
-          ...item, url: `data:image/png;base64,${preview.png}`, metadata: item.metadata ?? preview.metadata,
-          previewWidth: item.previewWidth ?? preview.width, previewHeight: item.previewHeight ?? preview.height,
-        } : item));
-      }).catch(error => {
-        readingThumbnail.current = false;
-        if (!libraryRef.current) {
-          thumbnails.current.add(id);
-          return;
-        }
-        setPhotos(items => items.map(item => item.id === id && !item.previewWidth
-          ? { ...item, error: String(error) } : item));
-        setNotice(`Could not read ${raw.name}: ${String(error)}`);
-      });
-      break;
+    if (!library || readingThumbnail.current || !thumbnails.current.size) return;
+    const session = thumbnailSession.current;
+    const queue = thumbnails.current;
+    let pending = new Map<number, (item: Photo) => Photo>();
+    let timer: number | undefined;
+    function flush() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (!pending.size) return;
+      const batch = pending;
+      pending = new Map();
+      if (session !== thumbnailSession.current) {
+        for (const id of batch.keys()) queue.add(id);
+        return;
+      }
+      setPhotos(items => items.map(item => item.url === "/raw-placeholder.svg"
+        ? batch.get(item.id)?.(item) ?? item : item));
     }
-  }, [library, byId]);
+    async function readBatch() {
+      // Keep native reads serial, but show completed thumbnails even if the next read stalls.
+      let remaining = Math.min(queue.size, 16);
+      for (const id of queue) {
+        if (remaining === 0) break;
+        remaining--;
+        queue.delete(id);
+        const raw = latestById.current.get(id);
+        if (!raw?.rawPath || raw.url !== "/raw-placeholder.svg") continue;
+        try {
+          const preview = await renderRaw(raw.rawPath, false, 400, true);
+          pending.set(id, item => ({
+            ...item, url: `data:image/png;base64,${preview.png}`, metadata: item.metadata ?? preview.metadata,
+            previewWidth: item.previewWidth ?? preview.width, previewHeight: item.previewHeight ?? preview.height,
+          }));
+        } catch (error) {
+          pending.set(id, item => item.previewWidth ? item : { ...item, error: String(error) });
+          const current = latestById.current.get(id);
+          if (session === thumbnailSession.current && current?.url === raw.url && !current.previewWidth)
+            setNotice(`Could not read ${raw.name}: ${String(error)}`);
+        }
+        if (session !== thumbnailSession.current) break;
+        timer ??= window.setTimeout(flush, 50);
+      }
+      readingThumbnail.current = false;
+      const willUpdate = pending.size && session === thumbnailSession.current;
+      flush();
+      if (!willUpdate && queue.size) setThumbnailPass(pass => pass + 1);
+    }
+    readingThumbnail.current = true;
+    void readBatch();
+  }, [library, byId, thumbnailPass]);
   function openPhoto(id: number) {
     const selected = byId.get(id) ?? photos[0];
     if (!selected) return;
