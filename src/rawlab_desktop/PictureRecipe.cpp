@@ -232,18 +232,7 @@ void PictureRecipeStore::saveAtPath(const QString &path, const PictureRecipe &re
                                     {QStringLiteral("foreground"), prompt.foreground}});
     }
     object[QStringLiteral("prompts")] = prompts;
-    QJsonArray strokes;
-    for(const PictureRecipeStroke &stroke : layer.strokes)
-    {
-      QJsonArray points;
-      for(const QPointF &point : stroke.points) points.push_back(QJsonArray{point.x(), point.y()});
-       strokes.push_back(QJsonObject{{QStringLiteral("radius"), stroke.radius},
-                                     {QStringLiteral("tool"), stroke.tool},
-                                    {QStringLiteral("hardness"), stroke.hardness},
-                                    {QStringLiteral("value"), stroke.value},
-                                    {QStringLiteral("points"), points}});
-    }
-    object[QStringLiteral("strokes")] = strokes;
+    object[QStringLiteral("strokes")] = saveStrokes(layer.strokes);
     if(layer.baseMask)
     {
       const QString fileName = saveMask(layer, *layer.baseMask, QStringLiteral("base"));

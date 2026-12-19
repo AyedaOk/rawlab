@@ -213,27 +213,6 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
                                                     {"jobs", QJsonArray{}},
                                                     {"completed", 0}, {"remaining", 0}};
   }
-  if(operation == "batch_update")
-  {
-    auto queue = loadVerifiedBatchQueue();
-    if(!queue) throw std::runtime_error{"No recoverable batch exists"};
-    const int index = request["index"].toInt(-1);
-    if(index < 0 || index >= static_cast<int>(queue->jobs.size()))
-      throw std::runtime_error{"Invalid batch job index"};
-    auto &job = queue->jobs[static_cast<std::size_t>(index)];
-    const int state = request["state"].toInt(-1);
-    if(state < 0 || state > static_cast<int>(BatchQueue::State::Cancelled))
-      throw std::runtime_error{"Invalid batch job state"};
-    job.state = static_cast<BatchQueue::State>(state);
-    job.message = request["message"].toString();
-    if(job.state == BatchQueue::State::Completed)
-    {
-      if(!QFileInfo::exists(job.output)) throw std::runtime_error{"Completed batch output is missing"};
-      job.publishedHash = BatchQueueStore::hashFile(job.output);
-    }
-    BatchQueueStore::save(*queue);
-    return batchJson(*queue);
-  }
   if(operation == "batch_retry")
   {
     auto queue = loadVerifiedBatchQueue();

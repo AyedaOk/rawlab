@@ -124,8 +124,6 @@ const batchControl = (request: Record<string, unknown>) => control(request).then
 export const createBatch = (sources: string[], outputDirectory: string, recipe: unknown, recipes: unknown[] = [], width = 1024, height = 1024) =>
   batchControl({ operation: 'batch_create', sources, outputDirectory, recipe, recipes, width, height });
 export const batchStatus = () => batchControl({ operation: 'batch_status' });
-export const updateBatchJob = (index: number, state: number, message = '') =>
-  batchControl({ operation: 'batch_update', index, state, message });
 export const retryBatch = () => batchControl({ operation: 'batch_retry' });
 export const cancelBatch = () => batchControl({ operation: 'batch_cancel' });
 export const discardBatch = () => batchControl({ operation: 'batch_discard' });
