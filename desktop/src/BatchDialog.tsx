@@ -6,7 +6,7 @@ type Props = ReturnType<typeof useBatchExport>["dialog"] & { progress: string };
 export default function BatchDialog({ batchDialogOpen, batchBusy, batchQueue, batchRecoveryError,
   blocked, closeBatchDialog, retry, discard, progress }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const visible = batchDialogOpen && Boolean(batchBusy || batchQueue || batchRecoveryError);
+  const visible = batchDialogOpen && Boolean(batchBusy || batchQueue?.snapshot || batchRecoveryError);
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;

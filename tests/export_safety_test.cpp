@@ -136,6 +136,14 @@ int main(int argc, char **argv)
     write(model, "replacement model");
     try { (void)loadVerifiedBatchQueue(); return 1; }
     catch(const std::runtime_error &) {}
+    const QDir root{BatchQueueStore::directory()};
+    const auto unrelated = root.filePath("notes");
+    if(!root.mkdir("notes")) return 1;
+    write(unrelated + "/recipe.json", "keep");
+    BatchQueueStore::pruneSnapshots(queue.snapshotId);
+    if(!QFile::exists(recipePath) || !QFile::remove(checkpoint)) return 1;
+    BatchQueueStore::pruneSnapshots();
+    if(root.exists(queue.snapshotId) || read(unrelated + "/recipe.json") != "keep") return 1;
   }
   catch(const std::exception &error) { std::cerr << error.what(); return 1; }
   return 0;

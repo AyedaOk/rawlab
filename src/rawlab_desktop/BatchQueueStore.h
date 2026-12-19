@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
@@ -20,6 +21,21 @@ public:
     if(!QDir{}.mkpath(path)) throw std::runtime_error{"Cannot create batch recovery directory"};
     return path;
   }
+  // Caller holds queue.lock and has committed or removed current.json.
+  static void pruneSnapshots(const QString &keep = {})
+  {
+    const QDir root{directory()};
+    if(QFileInfo{root.path()}.isSymLink()) return;
+    const QRegularExpression snapshotName{QStringLiteral("^[0-9a-f]{32}$")};
+    for(const auto &id : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+    {
+      if(id == keep || !snapshotName.match(id).hasMatch()) continue;
+      const QDir snapshot{root.filePath(id)};
+      for(const auto &file : {"recipe.json", "recipes.json", "models.json"})
+        QFile::remove(snapshot.filePath(file));
+      root.rmdir(id);
+    }
+  }
   static QString hashFile(const QString &path)
   {
     QFile file{path};
@@ -28,17 +44,19 @@ public:
     if(!hash.addData(&file)) throw std::runtime_error{"Cannot verify batch output"};
     return QString::fromLatin1(hash.result().toHex());
   }
+  static void createSnapshot(BatchQueue &queue)
+  {
+    const QString root = directory();
+    const QString id = QUuid::createUuid().toString(QUuid::Id128);
+    if(!QDir{root}.mkdir(id)) throw std::runtime_error{"Cannot create batch recipe snapshot"};
+    PictureRecipeStore::saveAtPath(root + '/' + id + "/recipe.json", queue.recipe);
+    queue.snapshotId = id;
+  }
   static void save(BatchQueue &queue)
   {
     if(queue.temporary) { ExternalBatch::writeReceipt(queue); return; }
     const QString root = directory();
-    if(queue.snapshotId.isEmpty())
-    {
-      const QString id = QUuid::createUuid().toString(QUuid::Id128);
-      if(!QDir{root}.mkdir(id)) throw std::runtime_error{"Cannot create batch recipe snapshot"};
-      PictureRecipeStore::saveAtPath(root + '/' + id + "/recipe.json", queue.recipe);
-      queue.snapshotId = id;
-    }
+    if(queue.snapshotId.isEmpty()) createSnapshot(queue);
     QJsonObject settings{{"provider", queue.settings.onnxProvider},
                          {"device", queue.settings.onnxDeviceId},
                          {"runtime", queue.settings.onnxRuntimeLibrary}};

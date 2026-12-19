@@ -329,6 +329,11 @@ int main(int argc, char **argv)
    const QString recoveryDirectory = directory.filePath("recovery");
    if(!QDir{}.mkdir(recoveryDirectory)) return 1;
    batch["sources"] = QJsonArray{input, secondInput};
+   auto duplicate = batch;
+   duplicate["sources"] = QJsonArray{input, input, secondInput};
+   duplicate["recipes"] = QJsonArray{recipe, recipe, recipe};
+   if(send(duplicate)["error"].toString().isEmpty()
+      || send({{"operation", "batch_status"}})["snapshot"] != created["snapshot"]) return 1;
    const QJsonObject secondRecipe{{"layers", QJsonArray{QJsonObject{{"id",0},{"enabled",false}}}},
      {"highlights", false}, {"outputKind", "linear-rgb"}};
    const QString recipesPath = directory.filePath("staged-recipes.json");
@@ -394,6 +399,16 @@ int main(int argc, char **argv)
    if(!externalRequestFile.open(QIODevice::WriteOnly)
       || externalRequestFile.write("rawlab-batch-v1\n" + input.toUtf8().toHex() + '\t' + externalOutput.toUtf8().toHex() + '\n') < 1) return 1;
    externalRequestFile.close();
+   const auto externalCancel = externalRequest + ".cancel";
+   for(const auto &marker : {externalCancel, externalRequest + ".results.cancel"})
+   {
+     QFile cancel{marker};
+     if(!cancel.open(QIODevice::WriteOnly)) return 1;
+     cancel.close();
+     const auto stopped = send({{"operation", "external_batch_run"}, {"requestPath", externalRequest},
+                                {"cancelPath", externalCancel}, {"recipe", recipe}});
+     if(stopped["complete"] != false || QFileInfo::exists(externalOutput) || !cancel.remove()) return 1;
+   }
    const auto externalResult = send({{"operation", "external_batch_run"}, {"requestPath", externalRequest}, {"recipe", recipe}});
    QFile receipt{externalRequest + ".results"};
    if(externalResult["complete"] != true || !QFileInfo::exists(externalOutput)

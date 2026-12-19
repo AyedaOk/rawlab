@@ -62,13 +62,6 @@ inline QMap<QString, QString> selectedBatchModels(const BatchQueue &queue, const
   return selected;
 }
 
-inline void beginBatchModelSnapshot()
-{
-  QSaveFile file{batchModelPendingPath()};
-  if(!file.open(QIODevice::WriteOnly) || file.write("pending") != 7 || !file.commit())
-    throw std::runtime_error{"Cannot prepare batch model snapshot"};
-}
-
 inline void finishBatchModelSnapshot()
 {
   if(!QFile::remove(batchModelPendingPath()) && QFileInfo::exists(batchModelPendingPath()))

@@ -43,14 +43,15 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
     }
   }
 
-  async function recover() {
+  async function recover(show = true) {
     setPending(true);
     try {
       const status = await loadBatchStatus();
       setBatchQueue(status);
       setBatchRecoveryError("");
-      if (status.snapshot) setBatchDialogOpen(true);
+      setBatchDialogOpen(show && Boolean(status.snapshot));
     } catch (error) {
+      setBatchQueue(null);
       setBatchRecoveryError(String(error));
     } finally {
       setPending(false);
@@ -69,9 +70,12 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
     }
     setPending(true);
     let prepared = false;
+    let created = false;
     try {
       const directory = await chooseOutputDirectory();
       if (!directory) return;
+      setBatchQueue(null);
+      setBatchRecoveryError("");
       setPending(false);
       setBatchDialogOpen(true);
       setBatchBusy(true);
@@ -91,12 +95,17 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
         directory,
         recipes,
         isCancelled,
-        (status) => { setBatchQueue(status); setNotice(`Batch export: ${status.completed}/${status.jobs.length} complete`); },
+        (status) => {
+          created = true;
+          setBatchQueue(status);
+          setNotice(`Batch export: ${status.completed}/${status.jobs.length} complete`);
+        },
       );
       setBatchRecoveryError("");
       setNotice(batchOutcome(result));
     } catch (error) {
-      if (!prepared) setBatchDialogOpen(false);
+      if (!created) setBatchDialogOpen(false);
+      await recover(created);
       setNotice(!prepared && batchCancelled.current ? "Batch cancelled." : `Batch export failed: ${String(error)}`);
     } finally {
       setPending(false);
@@ -131,7 +140,7 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
       setNotice(batchOutcome(result));
     } catch (error) {
       setNotice(`Batch export failed: ${String(error)}`);
-      await loadBatchStatus().then(setBatchQueue).catch(() => {});
+      await recover();
     } finally {
       setProgress("");
       setBatchBusy(false);

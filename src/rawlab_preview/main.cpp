@@ -229,21 +229,22 @@ int main(int argc, char **argv)
            BatchQueue queue;
            queue.jobs = ExternalBatch::read(requestPath);
            queue.receiptPath = requestPath + ".results";
+           const auto externalCancelled = [&] {
+             return QFileInfo::exists(request["cancelPath"].toString())
+               || QFileInfo::exists(queue.receiptPath + ".cancel");
+           };
            const auto recipe = request["recipe"].toObject();
            ExternalBatch::writeReceipt(queue);
            for(auto &job : queue.jobs)
            {
-             const bool cancelled = QFileInfo::exists(request["cancelPath"].toString())
-               || QFileInfo::exists(queue.receiptPath + ".cancel");
-             if(cancelled) { job.state = BatchQueue::State::Cancelled; break; }
+             if(externalCancelled()) { job.state = BatchQueue::State::Cancelled; break; }
              job.state = BatchQueue::State::Running;
              try
              {
                if(QFileInfo::exists(job.output) || QFileInfo::exists(job.output + ".xmp"))
                  throw std::runtime_error{"Darktable output is already reserved"};
-               const auto image = session.process(job.source, recipe, [&checkCancelled, &queue](int done, int total) {
-                 checkCancelled();
-                 if(QFileInfo::exists(queue.receiptPath + ".cancel")) throw std::runtime_error{"Processing cancelled"};
+               const auto image = session.process(job.source, recipe, [&externalCancelled](int done, int total) {
+                 if(externalCancelled()) throw std::runtime_error{"Processing cancelled"};
                  reply({{"progress", done}, {"total", total}, {"stage", "Processing Darktable batch"}});
                });
                const QString temporary = job.output + ".rawlab-" + QUuid::createUuid().toString(QUuid::Id128);
@@ -260,6 +261,7 @@ int main(int argc, char **argv)
                     const auto previews = dngPreviews(*image, {});
                     rawlab::dng::TiffDngWriter{}.writeCfaDng(temporary.toStdString(), *image, &previews);
                   }
+                 if(externalCancelled()) throw std::runtime_error{"Processing cancelled"};
                  rawlab::dng::publish(temporary.toStdString(), job.output.toStdString());
                }
                catch(...) { QFile::remove(temporary); throw; }
@@ -267,8 +269,7 @@ int main(int argc, char **argv)
              }
              catch(const std::exception &error)
              {
-               job.state = (QFileInfo::exists(request["cancelPath"].toString())
-                 || QFileInfo::exists(queue.receiptPath + ".cancel"))
+               job.state = externalCancelled()
                  ? BatchQueue::State::Cancelled : BatchQueue::State::Failed;
                job.message = QString::fromUtf8(error.what());
              }

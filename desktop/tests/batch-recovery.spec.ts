@@ -82,7 +82,11 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
             denoise.push({id:'hf:'+args.request.id,name:'Okeinla 1.1',available:true});
             return {};
           }
-          if(op==='batch_create') {recipes.push(...args.request.recipes);return queue;}
+          if(op==='batch_create') {
+            if(recipes.length) throw Error('Cannot create queue');
+            recipes.push(...args.request.recipes);
+            return queue;
+          }
           if(op==='batch_run') return queue;
         }
         return {};
@@ -105,6 +109,12 @@ for (const failed of [false, true]) test(`batch waits for restoration and reject
     await page.getByRole('button',{name:'Export selected (2)',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).batchRecipes.map((r:any)=>r.layers[0].blend))).toEqual([21,82]);
     expect(await page.evaluate(()=>(window as any).downloads)).toEqual(['rawdenoise-okeinla-v1.1','rawdenoise-okeinla-v1.1']);
+    const dialog=page.getByRole('dialog',{name:'Batch export'});
+    await dialog.getByRole('button',{name:'Close'}).click();
+    await page.getByRole('button',{name:'Export selected (2)',exact:true}).click();
+    await expect(page.getByText('Batch export failed: Error: Cannot create queue')).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Saved batch'})).toHaveCount(0);
   }
 });
 

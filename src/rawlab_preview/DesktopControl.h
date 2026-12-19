@@ -155,12 +155,14 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
        && QFileInfo::exists(BatchQueueStore::directory() + "/current.json"))
       throw std::runtime_error{"Cannot discard damaged batch recovery file"};
     QFile::remove(batchModelPendingPath());
+    BatchQueueStore::pruneSnapshots();
     return QJsonObject{{"snapshot", QJsonValue::Null}, {"jobs", QJsonArray{}},
                        {"completed", 0}, {"remaining", 0}};
   }
   if(operation == "batch_create")
   {
-    if(const auto existing = loadVerifiedBatchQueue(); existing && existing->remaining())
+    const auto existing = loadVerifiedBatchQueue();
+    if(existing && existing->remaining())
       throw std::runtime_error{"An unfinished batch already exists; resume, retry, or cancel it first"};
     const auto sourceValues = request["sources"].toArray();
     QStringList sources;
@@ -185,25 +187,27 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     auto recipe = toQtRecipe(request["recipe"].toObject(), request["width"].toInt(1024),
                              request["height"].toInt(1024));
     BatchQueue queue = BatchQueue::create(sources, directory, std::move(recipe), settings);
+    if(!recipes.isEmpty() && queue.jobs.size() != static_cast<std::size_t>(recipes.size()))
+      throw std::runtime_error{"Duplicate batch sources have ambiguous per-photo recipes"};
     queue.temporary = request["temporary"].toBool(false);
     queue.requiresRecipes = !recipes.isEmpty();
     queue.requiresModels = true;
     try
     {
-      if(!queue.temporary) beginBatchModelSnapshot();
+      if(!queue.temporary)
+      {
+        BatchQueueStore::createSnapshot(queue);
+        if(!recipes.isEmpty()) saveBatchRecipeSnapshots(queue, recipes);
+        saveBatchModelSnapshot(queue);
+      }
       BatchQueueStore::save(queue);
-      if(!queue.temporary && !recipes.isEmpty()) saveBatchRecipeSnapshots(queue, recipes);
-      if(!queue.temporary) { saveBatchModelSnapshot(queue); finishBatchModelSnapshot(); }
     }
     catch(...)
     {
-      if(!queue.temporary)
-      {
-        QFile::remove(BatchQueueStore::directory() + "/current.json");
-        QFile::remove(batchModelPendingPath());
-      }
+      if(!queue.temporary) BatchQueueStore::pruneSnapshots(existing ? existing->snapshotId : QString{});
       throw;
     }
+    if(!queue.temporary) BatchQueueStore::pruneSnapshots(queue.snapshotId);
     return batchJson(queue);
   }
   if(operation == "batch_status")
