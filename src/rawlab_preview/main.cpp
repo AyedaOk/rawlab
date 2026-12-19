@@ -215,7 +215,24 @@ int main(int argc, char **argv)
         QJsonParseError parseError;
         const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(line), &parseError);
         if(parseError.error != QJsonParseError::NoError || !document.isObject()) throw std::runtime_error{"Invalid JSON request"};
-        const auto request = document.object();
+        auto request = document.object();
+        if(request.contains("recipePath"))
+        {
+          constexpr qint64 maxRecipeBytes = 64 * 1024 * 1024;
+          if(request.contains("recipe")) throw std::runtime_error{"Conflicting recipe inputs"};
+          QFile file{request.take("recipePath").toString()};
+          if(!file.open(QIODevice::ReadOnly)) throw std::runtime_error{"Cannot read staged recipe"};
+          const auto size = file.size();
+          if(size > maxRecipeBytes) throw std::runtime_error{"Recipe exceeds 64 MiB"};
+          const auto bytes = file.read(size + 1);
+          if(bytes.size() != size || file.error() != QFileDevice::NoError)
+            throw std::runtime_error{"Cannot read staged recipe"};
+          const auto recipe = QJsonDocument::fromJson(bytes);
+          if(!recipe.isObject()) throw std::runtime_error{"Invalid staged recipe"};
+          request.insert("recipe", recipe.object());
+        }
+        else if(request.contains("recipe") && !request.value("recipe").isObject())
+          throw std::runtime_error{"Recipe must be an object"};
         const auto operation = request["operation"].toString();
         if(operation == "models") { reply({{"version", 1}, {"models", ProcessingSession::models()}}); continue; }
         if(operation.startsWith("settings")||operation.startsWith("model_")||operation=="catalog"||operation.startsWith("library_")||operation.startsWith("preset_")||operation.startsWith("recipe_")||(operation.startsWith("batch_") && operation != "batch_run"))

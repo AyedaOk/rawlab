@@ -438,7 +438,20 @@ int main(int argc, char **argv)
   const QJsonObject richRecipe{{"layers", QJsonArray{recipe["layers"].toArray().first(), richLayer}},
                                {"highlights", true}};
   QJsonObject recipeSave{{"operation", "recipe_save"}, {"path", input}, {"recipe", richRecipe}, {"width", 64}, {"height", 96}};
-  const auto savedRecipe = send(recipeSave);
+  QFile stagedRecipe{directory.filePath("recipe.json")};
+  auto stagedSave = recipeSave;
+  stagedSave.remove("recipe");
+  stagedSave["recipePath"] = stagedRecipe.fileName();
+  if(!stagedRecipe.open(QIODevice::WriteOnly) || stagedRecipe.write("[]") != 2) return 1;
+  stagedRecipe.close();
+  if(send(stagedSave)["error"].toString().isEmpty()) return 1;
+  if(!stagedRecipe.resize(64 * 1024 * 1024 + 1)
+     || !send(stagedSave)["error"].toString().contains("64 MiB")) return 1;
+  const auto encodedRecipe = QJsonDocument{richRecipe}.toJson(QJsonDocument::Compact);
+  if(!stagedRecipe.open(QIODevice::WriteOnly | QIODevice::Truncate)
+     || stagedRecipe.write(encodedRecipe) != encodedRecipe.size()) return 1;
+  stagedRecipe.close();
+  const auto savedRecipe = send(stagedSave);
   if(savedRecipe["saved"] != true) { std::cerr << "recipe save failed: " << QJsonDocument{savedRecipe}.toJson().constData(); return 1; }
    QJsonObject recipeLoad{{"operation", "recipe_load"}, {"path", input}};
   const auto roundTrip = send(recipeLoad)["recipe"].toObject();

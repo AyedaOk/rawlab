@@ -19,11 +19,26 @@ fn worker_response(response: serde_json::Value) -> Result<serde_json::Value, Str
     Ok(response)
 }
 
-fn prepare_batch_request(mut request: serde_json::Value, directory: &std::path::Path) -> Result<serde_json::Value, String> {
-    if request["operation"] == "batch_create" {
-        let fields = request.as_object_mut().ok_or("Invalid batch request")?;
-        // Only bridge-owned paths may bypass the inline worker request limit.
-        fields.remove("recipesPath");
+const INLINE_RECIPE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RECIPE_BYTES: usize = 64 * 1024 * 1024;
+
+fn prepare_worker_request(mut request: serde_json::Value, directory: &std::path::Path) -> Result<serde_json::Value, String> {
+    let fields = request.as_object_mut().ok_or("Invalid worker request")?;
+    // Only bridge-owned paths may bypass the inline worker request limit.
+    fields.remove("recipePath");
+    fields.remove("recipesPath");
+    if let Some(recipe) = fields.get("recipe") {
+        if !recipe.is_object() { return Err("Recipe must be an object".into()); }
+        let bytes = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_RECIPE_BYTES { return Err("Recipe exceeds 64 MiB".into()); }
+        if bytes.len() > INLINE_RECIPE_BYTES {
+            let path = directory.join("recipe.json");
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            fields.remove("recipe");
+            fields.insert("recipePath".into(), serde_json::json!(path));
+        }
+    }
+    if fields.get("operation").and_then(|op| op.as_str()) == Some("batch_create") {
         if let Some(recipes) = fields.remove("recipes") {
             if !recipes.is_array() { return Err("Batch recipes must be an array".into()); }
             let path = directory.join("recipes.json");
@@ -37,8 +52,27 @@ fn prepare_batch_request(mut request: serde_json::Value, directory: &std::path::
 
 #[cfg(test)]
 mod response_tests {
-    use super::{prepare_batch_request, worker_response};
+    use super::{prepare_worker_request, worker_response};
     use serde_json::json;
+
+    #[test]
+    fn single_recipes_use_only_owned_paths_across_workers() {
+        let directory = tempfile::tempdir().unwrap();
+        let prepare = |request| prepare_worker_request(request, directory.path());
+        let small = prepare(json!({"operation":"recipe_save", "recipe":{}, "recipePath":"caller"})).unwrap();
+        assert!(small.get("recipePath").is_none());
+        assert_eq!(small["recipe"], json!({}));
+        assert!(prepare(json!({"operation":"process", "recipe":[]})).is_err());
+        let recipe = json!({"mask":"x".repeat(super::INLINE_RECIPE_BYTES)});
+        for operation in ["recipe_save", "process", "processed_preview", "detail"] {
+            let request = prepare(json!({"operation":operation, "recipe":recipe, "recipePath":"caller"})).unwrap();
+            assert!(request.get("recipe").is_none());
+            let path = directory.path().join("recipe.json");
+            assert_eq!(request["recipePath"], json!(path));
+            assert_eq!(std::fs::read(path).unwrap(), serde_json::to_vec(&recipe).unwrap());
+        }
+        assert!(prepare(json!({"operation":"process", "recipe":{"mask":"x".repeat(super::MAX_RECIPE_BYTES)}})).is_err());
+    }
 
     #[test]
     fn large_batch_recipes_use_owned_temporary_storage() {
@@ -47,7 +81,7 @@ mod response_tests {
             "layers": [{"id": index}], "depthMaps": {"depth": {"png": "x".repeat(512 * 1024)}}
         })).collect::<Vec<_>>());
         assert!(serde_json::to_vec(&recipes).unwrap().len() > 16 * 1024 * 1024);
-        let request = prepare_batch_request(json!({
+        let request = prepare_worker_request(json!({
             "operation": "batch_create", "recipes": recipes, "recipe": recipes[0],
             "recipesPath": "/caller-supplied.json"
         }), directory.path()).unwrap();
@@ -57,9 +91,9 @@ mod response_tests {
         assert_eq!(path.parent(), Some(directory.path()));
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored, recipes);
-        let request = prepare_batch_request(json!({"operation": "batch_create", "recipesPath": "/caller-supplied.json"}), directory.path()).unwrap();
+        let request = prepare_worker_request(json!({"operation": "batch_create", "recipesPath": "/caller-supplied.json"}), directory.path()).unwrap();
         assert!(request.get("recipesPath").is_none());
-        assert!(prepare_batch_request(json!({"operation": "batch_create", "recipes": {}}), directory.path()).is_err());
+        assert!(prepare_worker_request(json!({"operation": "batch_create", "recipes": {}}), directory.path()).is_err());
         drop(directory);
         assert!(!path.exists());
     }
@@ -292,7 +326,7 @@ impl Engine {
             if generation.is_some_and(|(current, expected)| current.load(Ordering::Acquire) != expected) {
                 return Err("Preview superseded".into());
             }
-            let request = prepare_batch_request(request, directory.path())?;
+            let request = prepare_worker_request(request, directory.path())?;
             let worker = guard.as_mut().unwrap();
             writeln!(worker.input, "{}", request)
                 .and_then(|_| worker.input.flush())
@@ -452,9 +486,6 @@ pub async fn process_raw(
         if !PathBuf::from(destination).is_absolute() || !app.fs_scope().is_allowed(destination) {
             return Err("Choose the DNG destination using the Save dialog".into());
         }
-    }
-    if recipe.to_string().len() > 8 * 1024 * 1024 {
-        return Err("Recipe is too large".into());
     }
     let operation = if points.is_some() {
         "segment"
