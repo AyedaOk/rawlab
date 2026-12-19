@@ -311,8 +311,9 @@ export function usePhotoPersistence({
       if (isCancelled()) throw new Error("Cancelled");
       await restorePhotoRecipe(item);
     }
+    const byId = new Map(photosRef.current.map(item => [item.id, item]));
     return selectedPhotos.map(({id, name}) => {
-      const current = photosRef.current.find(item => item.id === id);
+      const current = byId.get(id);
       if (!current || !loadedRecipes.current.has(id)) throw new Error(`Could not restore recipe for ${name}`);
       return recipeFor(current, exportKind);
     });

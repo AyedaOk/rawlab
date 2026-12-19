@@ -24,6 +24,8 @@ function nativeBridge(paths: string[]) {
         if (command === 'plugin:fs|stat') return { size: 64, mtime: null };
         if (command === 'plugin:path|basename') return args.path.split('/').pop();
         if (command === 'raw_source_version') return 'v1';
+        if (command === 'render_raw_preview' && window.pauseThumbnail && !window.resumeThumbnail)
+          await new Promise(resolve => { window.resumeThumbnail = resolve; });
         if (command === 'processing_models') return { models: { denoise: [{ id: 'hf:rawdenoise-okeinla-v1.1', name: 'Okeinla 1.1', available: true }], sharpen: [], provider: 'cpu' } };
         if (command === 'render_raw_preview') return { version: 1, width: 2, height: 2, png, quality: args.highQuality ? 'high' : 'fast', metadata: { rawWidth: 2, rawHeight: 2 } };
         if (command === 'process_raw') return { version: 1, width: 2, height: 2, png, before: png, resultId: 'result-1', output: args.output, quality: 'fast', sourceVersion: 'v1', metadata: {} };
@@ -64,6 +66,21 @@ test('RAW import skips restored paths and repeats within the picker', async ({ p
   await page.getByRole('button', { name: 'Import Pictures', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select b.ARW' })).toHaveCount(1);
   await expect(page.locator('.photo-card')).toHaveCount(2);
+});
+
+test('returning from Edit resumes the rest of a RAW import', async ({ page }) => {
+  await page.addInitScript(nativeBridge([]));
+  await page.goto('/');
+  await page.evaluate(() => { (window as any).pauseThumbnail = true; });
+  await page.getByRole('button', { name: 'Import Pictures', exact: true }).click();
+  await page.waitForFunction(() => !!(window as any).resumeThumbnail);
+  await page.getByRole('button', { name: 'Select a.ARW' }).dblclick();
+  const back = page.getByRole('button', { name: 'Back to library' });
+  await expect(back).toBeVisible();
+  await page.evaluate(() => (window as any).resumeThumbnail());
+  await back.click();
+  await expect(page.getByRole('button', { name: 'Select b.ARW' }).locator('img'))
+    .toHaveAttribute('src', /^data:image\/png;base64,/);
 });
 
 test('failed RAW library writes leave the picker selection retryable', async ({ page }) => {

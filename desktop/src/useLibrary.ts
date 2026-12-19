@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addLibraryPaths, chooseNativePreviews, getExternalSession, isDesktop, listLibrary,
   listPresets, removeLibraryPaths, renderRaw, type ExternalSession,
@@ -41,6 +41,8 @@ export function useLibrary({
   const [selectedIds, setSelection] = useState<number[]>([]);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: number } | null>(null);
   const [library, setLibrary] = useState(true);
+  const thumbnails = useRef(new Set<number>());
+  const readingThumbnail = useRef(false);
   const libraryRef = useRef(library);
   libraryRef.current = library;
   const selectionAnchor = useRef<number | null>(null);
@@ -53,13 +55,14 @@ export function useLibrary({
   const [fileType, setFileType] = useState("");
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
-  const urls = useRef<string[]>([]);
+  const urls = useRef(new Set<string>());
   const nextPhoto = useRef(1);
   useEffect(() => {
     folderInput.current?.setAttribute("webkitdirectory", "");
     return () => urls.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
-  const photo = photos.find((p) => p.id === currentId) ?? photos[0] ?? demo;
+  const byId = useMemo(() => new Map(photos.map(p => [p.id, p])), [photos]);
+  const photo = byId.get(currentId) ?? photos[0] ?? demo;
   const persistence = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession });
   const {
     closing, markMetadataChanged, metadataLoaded, restorePhotoRecipe, restoreExternalRecipe,
@@ -103,17 +106,48 @@ export function useLibrary({
   }, []);
 
   const filtersActive = !!search.trim() || minimumRating > 0 || !!fileType || !!labelFilter;
-  const visiblePhotos = photos.filter(
-    (p) =>
-      p.name.toLowerCase().includes(search.trim().toLowerCase()) &&
-      p.rating >= minimumRating &&
-      (!labelFilter || (p.labels ?? []).includes(labelFilter)) &&
-      (!fileType || p.kind === fileType),
-  );
-  const visibleIds = new Set(visiblePhotos.map(item => item.id));
-  const selection = selectedIds.filter(id => visibleIds.has(id));
+  const visiblePhotos = useMemo(() => {
+    if (!filtersActive) return photos;
+    const query = search.trim().toLowerCase();
+    return photos.filter(p => p.name.toLowerCase().includes(query) && p.rating >= minimumRating
+      && (!labelFilter || p.labels?.includes(labelFilter)) && (!fileType || p.kind === fileType));
+  }, [photos, filtersActive, search, minimumRating, labelFilter, fileType]);
+  const selection = useMemo(() => {
+    if (!filtersActive) return new Set(selectedIds);
+    const visibleIds = new Set(visiblePhotos.map(item => item.id));
+    return new Set(selectedIds.filter(id => visibleIds.has(id)));
+  }, [visiblePhotos, selectedIds, filtersActive]);
+  const selectedPhotos = useMemo(() => Array.from(selection, id => byId.get(id))
+    .filter((item): item is Photo => Boolean(item?.rawPath)), [selection, byId]);
+
+  useEffect(() => {
+    if (!library || readingThumbnail.current) return;
+    for (const id of thumbnails.current) {
+      thumbnails.current.delete(id);
+      const raw = byId.get(id);
+      if (!raw?.rawPath || raw.url !== "/raw-placeholder.svg") continue;
+      readingThumbnail.current = true;
+      void renderRaw(raw.rawPath, false, 400, true).then(preview => {
+        readingThumbnail.current = false;
+        setPhotos(items => items.map(item => item.id === id && item.url === raw.url ? {
+          ...item, url: `data:image/png;base64,${preview.png}`, metadata: item.metadata ?? preview.metadata,
+          previewWidth: item.previewWidth ?? preview.width, previewHeight: item.previewHeight ?? preview.height,
+        } : item));
+      }).catch(error => {
+        readingThumbnail.current = false;
+        if (!libraryRef.current) {
+          thumbnails.current.add(id);
+          return;
+        }
+        setPhotos(items => items.map(item => item.id === id && !item.previewWidth
+          ? { ...item, error: String(error) } : item));
+        setNotice(`Could not read ${raw.name}: ${String(error)}`);
+      });
+      break;
+    }
+  }, [library, byId]);
   function openPhoto(id: number) {
-    const selected = photos.find((item) => item.id === id) ?? photos[0];
+    const selected = byId.get(id) ?? photos[0];
     if (!selected) return;
     if (photo.rawPath && photo.id !== selected.id) {
       flushPreviousPhoto(photo.rawPath);
@@ -136,7 +170,7 @@ export function useLibrary({
       if (existing.has(identity)) continue;
       existing.add(identity);
       const url = URL.createObjectURL(file);
-      urls.current.push(url);
+      urls.current.add(url);
       imported.push({
         id: nextPhoto.current++,
         name: file.webkitRelativePath || file.name,
@@ -202,43 +236,12 @@ export function useLibrary({
           }
           setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...rawPhotos]);
           setSelection(rawPhotos.map((p) => p.id));
-          for (const raw of rawPhotos) void restoreMetadata(raw);
-        }
-        let failures = 0;
-        for (const [index, raw] of rawPhotos.entries()) {
-          if (!libraryRef.current) break;
-          setNotice(
-            `Reading RAW thumbnail ${index + 1} of ${rawPhotos.length} · ${raw.name}`,
-          );
-          try {
-            const preview = await renderRaw(raw.rawPath!, false, 400, true);
-            setPhotos((ps) =>
-              ps.map((p) =>
-                p.id === raw.id
-                  ? {
-                      ...p,
-                      url: `data:image/png;base64,${preview.png}`,
-                      metadata: preview.metadata,
-                      previewWidth: preview.width,
-                      previewHeight: preview.height,
-                    }
-                  : p,
-              ),
-            );
-          } catch (error) {
-            failures++;
-            setPhotos((ps) =>
-              ps.map((p) =>
-                p.id === raw.id ? { ...p, error: String(error) } : p,
-              ),
-            );
-            setNotice(`Could not read ${raw.name}: ${String(error)}`);
+          for (const raw of rawPhotos) {
+            thumbnails.current.add(raw.id);
+            void restoreMetadata(raw);
           }
+          setNotice(`Imported ${rawPhotos.length} RAW photographs. Open one in Edit to view its full preview.`);
         }
-        if (rawPhotos.length && !failures)
-          setNotice(
-            `Imported ${rawPhotos.length} RAW photographs. Open one in Edit to view its full preview.`,
-          );
         if (result.skipped)
           setNotice(
             `Imported previews · ${result.skipped} unsupported, unreadable or oversized entries skipped.`,
@@ -252,7 +255,7 @@ export function useLibrary({
   }
   function showContextMenu(id: number, event: React.MouseEvent) {
     event.preventDefault();
-    if (!selection.includes(id)) {
+    if (!selection.has(id)) {
       selectionAnchor.current = id;
       setSelection([id]);
     }
@@ -261,9 +264,9 @@ export function useLibrary({
   function pick(id: number, event: React.MouseEvent) {
     const additive = event.ctrlKey || event.metaKey;
     const range = event.shiftKey;
-    const orderedIds = visiblePhotos.map((item) => item.id);
     const anchor = selectionAnchor.current;
-    if (range && anchor !== null && orderedIds.includes(anchor)) {
+    if (range && anchor !== null && visiblePhotos.some(item => item.id === anchor)) {
+      const orderedIds = visiblePhotos.map(item => item.id);
       const start = orderedIds.indexOf(anchor);
       const end = orderedIds.indexOf(id);
       const rangeIds = orderedIds.slice(Math.min(start, end), Math.max(start, end) + 1);
@@ -277,9 +280,9 @@ export function useLibrary({
         : [id];
     });
   }
-  async function removePhotos(ids: number[]) {
-    if (closing.current || !ids.length) return;
-    const targets = visiblePhotos.filter((item) => ids.includes(item.id));
+  async function removePhotos(ids: Set<number>) {
+    if (closing.current || !ids.size) return;
+    const targets = visiblePhotos.filter((item) => ids.has(item.id));
     if (!targets.length) return;
     const removed = new Set(targets.map((item) => item.id));
     const paths = targets
@@ -303,7 +306,7 @@ export function useLibrary({
     for (const item of targets) {
       if (item.url.startsWith("blob:")) {
         URL.revokeObjectURL(item.url);
-        urls.current = urls.current.filter((entry) => entry !== item.url);
+        urls.current.delete(item.url);
       }
       clearHistory(item.id);
       forgetPhoto(item);
@@ -319,7 +322,7 @@ export function useLibrary({
     setNotice(`Removed ${removed.size} photograph${removed.size === 1 ? "" : "s"} from the library. Files stay on disk.`);
   }
   useEffect(() => {
-    if (!library || !selection.length) return;
+    if (!library || !selection.size) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (document.querySelector(".modal-backdrop")) return;
@@ -357,7 +360,7 @@ export function useLibrary({
 
   return {
     photos, setPhotos, photo, currentId, library, setLibrary, externalSession, persistence,
-    selection, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
+    selection, selectedPhotos, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
     filesInput, folderInput, importFiles, choosePictures, visiblePhotos, filtersActive,
     search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
   };

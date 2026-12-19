@@ -33,7 +33,7 @@ import BatchDialog from "./BatchDialog";
 import { useLibrary } from "./useLibrary";
 import IconButton from "./IconButton";
 import { useViewport } from "./useViewport";
-import { initialLayer, type Layer, type Photo } from "./usePhotoPersistence";
+import { initialLayer, type Layer } from "./usePhotoPersistence";
 import { Section, Slider } from "./AdjustmentControls";
 import { useRecipeHistory } from "./useRecipeHistory";
 import { useMaskEditor } from "./useMaskEditor";
@@ -54,7 +54,7 @@ function App() {
   const batch = useBatchExport({ ensureDenoiseModels, setNotice, setProgress, reportModelDownload, processing });
   const {
     photos, setPhotos, photo, currentId, library, setLibrary, externalSession, persistence,
-    selection, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
+    selection, selectedPhotos, pick, openPhoto, contextMenu, showContextMenu, removePhotos, applyPhotoMetadata,
     filesInput, folderInput, importFiles, choosePictures, visiblePhotos, filtersActive,
     search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
   } = useLibrary({
@@ -142,6 +142,7 @@ function App() {
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const presetPanel = useRef<HTMLDivElement>(null);
+  const presetRequest = useRef(0);
   const presetButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
@@ -176,6 +177,7 @@ function App() {
     if (savingPreset) presetDialog.current?.showModal();
   }, [savingPreset]);
   useEffect(() => {
+    presetRequest.current++;
     setPresetsOpen(false);
   }, [currentId, library]);
   useEffect(() => {
@@ -216,7 +218,7 @@ function App() {
       document.removeEventListener("keydown", escape);
     };
   }, [filtersOpen]);
-  const selectedRawCount = selection.filter((id) => photos.find((item) => item.id === id)?.rawPath).length;
+  const selectedRawCount = selectedPhotos.length;
   function change(values: Partial<Layer>) {
     if (editLocked) return;
     const nextLayers = photo.layers.map((l) =>
@@ -253,9 +255,6 @@ function App() {
     setFiltersOpen(false);
   }
   function exportSelectedBatch() {
-    const selectedPhotos = selection
-      .map((id) => photos.find((item) => item.id === id))
-      .filter((item): item is Photo => Boolean(item?.rawPath));
     const sources = selectedPhotos.map((item) => item.rawPath!);
     return batch.start(sources, (isCancelled) => restoreBatchRecipes(selectedPhotos, isCancelled));
   }
@@ -433,9 +432,9 @@ function App() {
                 {visiblePhotos.map((p) => (
                   <button
                     key={p.id}
-                    className={`photo-card ${selection.includes(p.id) ? "selected" : ""}`}
+                    className={`photo-card ${selection.has(p.id) ? "selected" : ""}`}
                     aria-label={`Select ${p.name}`}
-                    aria-pressed={selection.includes(p.id)}
+                    aria-pressed={selection.has(p.id)}
                      onClick={(e) => pick(p.id, e)}
                     onDoubleClick={() => openPhoto(p.id)}
                     onContextMenu={(e) => showContextMenu(p.id, e)}
@@ -454,7 +453,7 @@ function App() {
                         Preview unavailable
                       </span>
                     )}
-                    {selection.includes(p.id) && (
+                    {selection.has(p.id) && (
                       <i className="selection-check">
                         <Check size={14} />
                       </i>
@@ -469,7 +468,7 @@ function App() {
               </div>
               <div className="library-footer">
                 <span>
-                  {selection.length} selected{" "}
+                  {selection.size} selected{" "}
                   <span className="muted">
                     · Double-click to edit · Delete or right-click to remove
                   </span>
@@ -619,12 +618,12 @@ function App() {
                    className={`thumb ${photo.id === p.id ? "selected" : ""}`}
                     aria-label={`Edit ${p.name}`}
                     aria-current={photo.id === p.id ? "true" : undefined}
-                    aria-description={selection.includes(p.id) ? "Selected for export" : undefined}
+                    aria-description={selection.has(p.id) ? "Selected for export" : undefined}
                     onClick={() => openPhoto(p.id)}
                   >
                     <img src={p.url} alt="" />
                     <span>{p.name}</span>
-                    {selection.includes(p.id) && <i className="filmstrip-selection-check" aria-label="Selected for export"><Check size={12} /></i>}
+                    {selection.has(p.id) && <i className="filmstrip-selection-check" aria-label="Selected for export"><Check size={12} /></i>}
                   </button>
                 ))}
               </div>
@@ -660,7 +659,10 @@ function App() {
                               key={p.name}
                               aria-pressed={photo.preset === p.name}
                               onClick={() => {
+                                const request = ++presetRequest.current;
+                                const revision = persistence.recipeRevision(photo.id);
                                 const apply = (recipe: { layers: unknown[]; highlights?: boolean; sharpenModelId?: string; depthMaps?: Record<string, DepthMap> } | null) => {
+                                  if (request !== presetRequest.current || revision !== persistence.recipeRevision(photo.id)) return;
                                   const source = recipe && Array.isArray(recipe.layers) ? recipe : p;
                                   patchPhoto({
                                     layers: source.layers.map((layer, index) => {
@@ -1025,7 +1027,7 @@ function App() {
         >
           <button
             role="menuitem"
-            onClick={() => void removePhotos(selection.includes(contextMenu.id) ? selection : [contextMenu.id])}
+            onClick={() => void removePhotos(selection.has(contextMenu.id) ? selection : new Set([contextMenu.id]))}
           >
             <Trash2 size={14} /> Remove from library
           </button>
