@@ -239,7 +239,9 @@ export function usePhotoPersistence({
     try {
       const stored = await libraryMetadata(item.rawPath);
       if (cancelled() || metadataRevisions.current.get(item.id) !== revision) return;
-      flushSync(() => setPhotos(items => items.map(p => p.id === item.id ? {...p, ...stored} : p)));
+      // Unrated imports already have these defaults. Avoid a full library render per photo.
+      if (stored.rating !== item.rating || stored.labels?.length || item.labels?.length)
+        flushSync(() => setPhotos(items => items.map(p => p.id === item.id ? {...p, ...stored} : p)));
       loadedMetadata.current.add(item.id);
     } catch (error) {
       if (!cancelled()) setNotice(`Could not read ratings and labels for ${item.name}: ${String(error)}`);
