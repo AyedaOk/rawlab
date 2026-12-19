@@ -14,7 +14,7 @@ export function useRecipeHistory({ photo, setPhotos, library, processing, editLo
   persistence: ReturnType<typeof usePhotoPersistence>;
   onRestore: (layers: Layer[]) => void;
 }) {
-  const { closing, markRecipeChanged } = persistence;
+  const { closing, markRecipeChanged, resolveRecipeModels } = persistence;
   const history = useRef(new Map<number, { undo: ReturnType<typeof recipeEdits>[]; redo: ReturnType<typeof recipeEdits>[] }>());
   useEffect(() => {
     if (library) return;
@@ -40,7 +40,7 @@ export function useRecipeHistory({ photo, setPhotos, library, processing, editLo
     if (!h) return;
     const saved = (redo ? h.redo : h.undo).pop();
     if (!saved) return;
-    (redo ? h.undo : h.redo).push(recipeEdits(photo));
+    (redo ? h.undo : h.redo).push(currentRecipeEdits());
     markRecipeChanged(photo.id);
     onRestore(saved.layers);
     setPhotos((items) => items.map((p) => p.id === photo.id
@@ -59,13 +59,19 @@ export function useRecipeHistory({ photo, setPhotos, library, processing, editLo
         h = { undo: [], redo: [] };
         history.current.set(photo.id, h);
       }
-      h.undo.push(recipeEdits(photo));
+      h.undo.push(currentRecipeEdits());
       if (h.undo.length > 20) h.undo.shift();
       h.redo = [];
     }
-    setPhotos((ps) =>
-      ps.map((p) => (p.id === photo.id ? { ...p, ...values } : p)),
-    );
+    setPhotos((ps) => ps.map((p) => {
+      if (p.id !== photo.id) return p;
+      const edited = { ...p, ...values };
+      return changesRecipe && p.rawPath ? { ...edited, ...resolveRecipeModels(edited) } : edited;
+    }));
+  }
+
+  function currentRecipeEdits() {
+    return recipeEdits(photo.rawPath ? { ...photo, ...resolveRecipeModels(photo) } : photo);
   }
 
   const current = history.current.get(photo.id);

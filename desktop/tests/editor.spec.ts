@@ -119,7 +119,7 @@ test('Preferences saves model defaults and keeps local model controls in the add
     const model = {id:'local:denoise', name:'Local denoiser', available:true};
     const sharp = {id:'local:sharp', name:'Local sharpener', available:true};
     const models = {denoise:[model], sharpen:[sharp], provider:'cpu', defaultDenoiseModelId:'', defaultSharpenModelId:''};
-    Object.assign(window, {isTauri:true, __TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
+    Object.assign(window, {isTauri:true, __savedRecipe:null, __TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
       if(command === 'processing_models') return {models};
       if(command === 'render_raw_preview') return {width:2,height:2,png:'',metadata:{}};
       if(command !== 'desktop_control') return null;
@@ -127,6 +127,7 @@ test('Preferences saves model defaults and keeps local model controls in the add
         case 'library_list': return {paths:['/photos/new.ARW']};
         case 'preset_list': return {names:[]};
         case 'recipe_load': return {outcome:'missing',recipe:null};
+        case 'recipe_save': (window as any).__savedRecipe=args.request.recipe; return {saved:true};
         case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
         case 'settings_probe': return {providers:[{id:'cuda',name:'CUDA'}],runtimeVersion:'1.22.0',runtimeError:''};
         case 'settings_save':
@@ -160,12 +161,15 @@ test('Preferences saves model defaults and keeps local model controls in the add
   await page.getByRole('button',{name:'Save current settings…'}).click();
   await page.getByRole('textbox',{name:'Preset name'}).fill('Local default');
   await page.getByRole('dialog',{name:'Save preset'}).getByRole('button',{name:'Save',exact:true}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedRecipe?.layers[0].modelId)).toBe('local:denoise');
   await page.getByRole('button',{name:'Preferences',exact:true}).click();
   await page.getByRole('button',{name:'Active models',exact:true}).click();
   await page.getByLabel('Default denoise model').selectOption('');
   await page.getByRole('button',{name:'Save changes'}).click();
   await expect(page.getByText('Settings saved')).toBeVisible();
   await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
+  await expect(page.getByLabel('Denoise model')).toHaveValue('local:denoise');
+  await page.getByLabel('Denoise model').selectOption('hf:rawdenoise-okeinla-v1.1');
   // A failed preset read falls back to the snapshot saved in this session.
   await page.getByRole('button',{name:'Presets',exact:true}).click();
   await page.getByRole('button',{name:'Local default',exact:true}).click();

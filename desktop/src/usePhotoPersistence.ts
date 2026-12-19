@@ -174,20 +174,25 @@ export function usePhotoPersistence({
     return () => unlisten?.();
   }, []);
 
-  function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb", resolveDefaults = true) {
+  function resolveRecipeModels(p: Photo) {
+    return {
+      layers: p.layers.some(layer => !layer.modelId)
+        ? p.layers.map(layer => layer.modelId ? layer : { ...layer, modelId: defaultDenoiseModelId })
+        : p.layers,
+      sharpenModelId: p.sharpenModelId || defaultSharpenModelId,
+    };
+  }
+
+  function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb") {
     const depthMaps = Object.fromEntries(Object.entries(p.depthMaps ?? {})
       .filter(([key]) => p.layers.some(layer => layer.depth?.map === key)));
     return {
       ...(Object.keys(depthMaps).length ? { depthMaps } : {}),
-      layers: p.layers.map((l) => ({
-        ...l,
-        modelId: l.modelId || (resolveDefaults ? defaultDenoiseModelId : ""),
-      })),
+      ...resolveRecipeModels(p),
       highlights: p.highlights,
       chromaticAberration: p.chromaticAberration,
       lensCorrection: p.lensCorrection,
       ...(outputKind ? { outputKind } : {}),
-      sharpenModelId: p.sharpenModelId || (resolveDefaults ? defaultSharpenModelId : ""),
     };
   }
   const recipeKey = useMemo(
@@ -198,8 +203,7 @@ export function usePhotoPersistence({
   function scheduleRecipe(item: Photo, delay: number) {
     if (!isDesktop() || !item.rawPath || !loadedRecipes.current.has(item.id) || loadingRecipes.current.has(item.id)) return;
     const path = item.rawPath;
-    // Keep inherited model selections in editable recipes; exports and presets pin the models they use.
-    const snapshot = recipeFor(item, undefined, !!externalSession);
+    const snapshot = recipeFor(item);
     persistence.current!.schedule(`recipe:${path}`, delay, () =>
       saveRecipe(path, snapshot, item.previewWidth ?? 1024, item.previewHeight ?? 1024));
   }
@@ -385,7 +389,7 @@ export function usePhotoPersistence({
 
   return {
     closing, externalPendingExit, pendingExternalExit, finishSavedExternal,
-    recipeFor, recipeKey, recipeRevision, markRecipeChanged, markMetadataChanged,
+    recipeFor, recipeKey, recipeRevision, resolveRecipeModels, markRecipeChanged, markMetadataChanged,
     recipeLoaded: loadedRecipes.current.has(photo.id),
     metadataLoaded: (id: number) => loadedMetadata.current.has(id),
     restorePhotoRecipe, restoreExternalRecipe, restoreBatchRecipes, restoreMetadata,
