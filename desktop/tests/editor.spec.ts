@@ -23,7 +23,7 @@ test('CUDA and settings errors have dismiss buttons', async ({page}) => {
   await expect(page.getByText('Could not enable CUDA')).toBeVisible();
   await page.getByRole('button', {name:'Dismiss runtime error'}).click();
   await expect(page.getByText('Could not enable CUDA')).toHaveCount(0);
-  await page.getByRole('button', {name:'Save processing settings'}).click();
+  await page.getByRole('button', {name:'Save changes'}).click();
   await expect(page.getByRole('alert')).toContainText('Could not save processing settings');
   await page.getByRole('button', {name:'Dismiss settings error'}).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
@@ -31,8 +31,8 @@ test('CUDA and settings errors have dismiss buttons', async ({page}) => {
 
 test('catalog refresh exposes an already downloaded depth model for selection', async ({page}) => {
   await page.addInitScript(() => {
-    let discovered=false, activeDepthModelId='';
-    const models=() => ({denoise:[],sharpen:[],provider:'cpu',activeDepthModelId,
+    let discovered=false, activeDepthModelId='', provider='cpu';
+    const models=() => ({denoise:[],sharpen:[],provider,activeDepthModelId,
       depth:discovered ? [{id:'small',name:'Depth Anything V2 Small',path:'/models/model.onnx',origin:'verified',available:true}] : []});
     Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{invoke:async (command:string,args:any) => {
       if(command === 'processing_models') return {models:models()};
@@ -44,7 +44,7 @@ test('catalog refresh exposes an already downloaded depth model for selection', 
           case 'catalog':
             discovered=true;
             return {catalog:[{id:'small',name:'Depth Anything V2 Small',task:'depth',installed:true}]};
-          case 'settings_save': activeDepthModelId=args.request.activeDepthModelId; return {saved:true};
+          case 'settings_save': ({activeDepthModelId,provider}=args.request); return {saved:true};
         }
       }
       return null;
@@ -52,20 +52,29 @@ test('catalog refresh exposes an already downloaded depth model for selection', 
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  const provider = page.getByRole('combobox',{name:'Provider'});
+  await provider.selectOption('auto');
+  await page.getByRole('button',{name:'Active models',exact:true}).click();
   const selector=page.getByRole('combobox',{name:'Active depth model'});
   const configured=page.getByRole('group',{name:'Configured models'});
   await expect(selector.locator('option')).toHaveCount(1);
+  await page.getByRole('button',{name:'Browse available models'}).click();
   await page.getByRole('button',{name:'Refresh catalog'}).click();
+  await expect(page.getByText('Installed',{exact:true}).last()).toBeVisible();
+  await page.getByRole('button',{name:'Installed',exact:true}).click();
   await expect(configured.getByText('Depth Anything V2 Small',{exact:true})).toBeVisible();
   await expect(configured.getByRole('button',{name:'Remove',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Active models',exact:true}).click();
   await selector.selectOption('small');
-  await page.getByRole('button',{name:'Save processing settings'}).click();
+  await page.getByRole('button',{name:'Save changes'}).click();
   await expect(selector).toBeEnabled();
   await expect(selector).toHaveValue('small');
   await selector.selectOption('');
-  await page.getByRole('button',{name:'Save processing settings'}).click();
+  await page.getByRole('button',{name:'Save changes'}).click();
   await expect(selector).toBeEnabled();
   await expect(selector).toHaveValue('');
+  await page.getByRole('button',{name:'Processing',exact:true}).click();
+  await expect(provider).toHaveValue('auto');
 });
 
 test('local depth models offer removal from the list', async ({page}) => {
@@ -88,12 +97,57 @@ test('local depth models offer removal from the list', async ({page}) => {
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  await page.getByRole('button',{name:'Model manager',exact:true}).click();
   const configured = page.getByRole('group',{name:'Configured models'});
   await expect(configured.getByRole('button',{name:'Forget',exact:true})).toHaveCount(0);
   await configured.getByRole('button',{name:'Remove from list',exact:true}).click();
   await expect(configured.getByText('Local depth',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Active models',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'Active depth model'})).toHaveValue('');
   expect(await page.evaluate(() => (window as any).__modelRemovals)).toEqual([{operation:'model_remove',task:'depth',id:'local:depth'}]);
+});
+
+test('Preferences saves model defaults and keeps local model controls in the add form', async ({page}) => {
+  await page.addInitScript(() => {
+    const model = {id:'local:denoise', name:'Local denoiser', available:true};
+    const sharp = {id:'local:sharp', name:'Local sharpener', available:true};
+    const models = {denoise:[model], sharpen:[sharp], provider:'cpu', defaultDenoiseModelId:'', defaultSharpenModelId:''};
+    Object.assign(window, {isTauri:true, __TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
+      if(command === 'processing_models') return {models};
+      if(command === 'render_raw_preview') return {width:2,height:2,png:'',metadata:{}};
+      if(command !== 'desktop_control') return null;
+      switch(args.request.operation) {
+        case 'library_list': return {paths:['/photos/new.ARW']};
+        case 'preset_list': return {names:[]};
+        case 'recipe_load': return {outcome:'missing',recipe:null};
+        case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
+        case 'settings_probe': return {providers:[{id:'cuda',name:'CUDA'}],runtimeVersion:'1.22.0',runtimeError:''};
+        case 'settings_save':
+          models.defaultDenoiseModelId=args.request.defaultDenoiseModelId;
+          models.defaultSharpenModelId=args.request.defaultSharpenModelId;
+          return {saved:true};
+        default: return {};
+      }
+    }}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  await page.getByRole('button',{name:'Check runtime'}).click();
+  await expect(page.getByText('ONNX Runtime 1.22.0 · Detected providers: CUDA')).toBeVisible();
+  await page.getByRole('button',{name:'Model manager',exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'Model type'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Add local model…'}).click();
+  await expect(page.getByRole('combobox',{name:'Model format'})).toBeVisible();
+  await page.getByRole('combobox',{name:'Model type'}).selectOption('depth');
+  await expect(page.getByRole('combobox',{name:'Model format'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Active models',exact:true}).click();
+  await page.getByLabel('Default denoise model').selectOption('local:denoise');
+  await page.getByLabel('Default AI sharpening model').selectOption('local:sharp');
+  await page.getByRole('button',{name:'Save changes'}).click();
+  await expect(page.getByText('Settings saved')).toBeVisible();
+  await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByRole('button',{name:'Select new.ARW',exact:true}).dblclick();
+  await expect(page.getByLabel('Denoise model')).toHaveValue('local:denoise');
 });
 
 test('editor renders, recipe changes and preset naming dialog works', async ({ page }) => {

@@ -86,6 +86,8 @@ ApplicationSettingsData ApplicationSettingsStore::load() const
   QSettings settings;
   ApplicationSettingsData data = defaults();
   data.onnxProvider = settings.value(QStringLiteral("ai/provider"), QStringLiteral("auto")).toString();
+  data.defaultDenoiseModelId = settings.value("ai/defaultDenoiseModel").toString();
+  data.defaultSharpenModelId = settings.value("ai/defaultSharpenModel").toString();
   data.onnxDeviceId = std::max(0, settings.value(QStringLiteral("ai/deviceId"), 0).toInt());
   data.onnxRuntimeLibrary = settings.value(QStringLiteral("ai/runtimeLibrary")).toString();
   const bool hasSavedSamModels = settings.contains(QStringLiteral("samModels/size"));
@@ -124,7 +126,8 @@ ApplicationSettingsData ApplicationSettingsStore::load() const
       data.activeSamModelId = data.samModels.front().id;
     }
   }
-  if(!data.samModels.isEmpty() && samModelById(data, data.activeSamModelId).id.isEmpty())
+  if(!data.samModels.isEmpty() && samModelById(data, data.activeSamModelId).id.isEmpty()
+     && (!data.activeSamModelId.isEmpty() || !settings.contains(QStringLiteral("samModels/activeId"))))
   {
     data.activeSamModelId = data.samModels.front().id;
   }
@@ -195,6 +198,8 @@ void ApplicationSettingsStore::save(const ApplicationSettingsData &data) const
 {
   QSettings settings;
   settings.setValue(QStringLiteral("ai/provider"), data.onnxProvider);
+  settings.setValue("ai/defaultDenoiseModel", data.defaultDenoiseModelId);
+  settings.setValue("ai/defaultSharpenModel", data.defaultSharpenModelId);
   settings.setValue(QStringLiteral("ai/deviceId"), std::max(0, data.onnxDeviceId));
   settings.setValue(QStringLiteral("ai/runtimeLibrary"), data.onnxRuntimeLibrary);
   settings.beginWriteArray("depthModels", data.depthModels.size());

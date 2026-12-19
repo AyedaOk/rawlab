@@ -614,9 +614,11 @@ std::vector<OnnxProviderInfo> OnnxSession::availableProviders(const std::string 
 
 OnnxRuntimeInfo OnnxSession::probeRuntime(const std::filesystem::path &runtimeLibrary)
 {
-  QLibrary library{QString::fromStdString(runtimeLibrary.string())};
+  const auto name = runtimeLibrary.empty() ? QStringLiteral("onnxruntime")
+    : QString::fromStdString(runtimeLibrary.string());
+  QLibrary library{name};
   if(!library.load())
-    throw std::runtime_error{"Could not load ONNX Runtime library '" + runtimeLibrary.string()
+    throw std::runtime_error{"Could not load ONNX Runtime library '" + name.toStdString()
                              + "': " + library.errorString().toStdString()};
   using GetApiBase = const OrtApiBase *(*)();
   const auto getApiBase = reinterpret_cast<GetApiBase>(library.resolve("OrtGetApiBase"));

@@ -25,9 +25,10 @@ const demo: Photo = {
 };
 
 export function useLibrary({
-  setNotice, defaultSharpenModelId, exportKind, recoverBatch, restorePresets, resetEditor, clearHistory,
+  setNotice, defaultDenoiseModelId, defaultSharpenModelId, exportKind, recoverBatch, restorePresets, resetEditor, clearHistory,
 }: {
   setNotice: (message: string) => void;
+  defaultDenoiseModelId: string;
   defaultSharpenModelId: string;
   exportKind: "cfa" | "linear-rgb";
   recoverBatch: () => void;
@@ -64,7 +65,7 @@ export function useLibrary({
   }, []);
   const byId = useMemo(() => new Map(photos.map(p => [p.id, p])), [photos]);
   const photo = byId.get(currentId) ?? photos[0] ?? demo;
-  const persistence = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession });
+  const persistence = usePhotoPersistence({ photo, photosRef, setPhotos, setNotice, defaultDenoiseModelId, defaultSharpenModelId, exportKind, externalSession });
   const {
     closing, markMetadataChanged, metadataLoaded, restorePhotoRecipe, restoreExternalRecipe,
     restoreMetadata, flushPreviousPhoto, flushBeforeRemoval, forgetPhoto,

@@ -45,6 +45,8 @@ struct ApplicationSettingsData
   int onnxDeviceId = 0;
   QList<SamModelDefinition> samModels;
   QString activeSamModelId;
+  QString defaultDenoiseModelId;
+  QString defaultSharpenModelId;
   QList<DenoiseModelDefinition> denoiseModels;
   QList<SharpenModelDefinition> sharpenModels;
   QList<DepthModelDefinition> depthModels;

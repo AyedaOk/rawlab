@@ -135,9 +135,11 @@ export const discardBatch = (snapshot: string) => batchControl({ operation: 'bat
 export const cancelBatchProcessing = () => invoke("cancel_batch_processing");
 export const runBatch = (snapshot: string) => batchControl({ operation: 'batch_run', snapshot });
 export type ModelCatalog = {
-  denoise: { id: string; name: string; path?: string; origin?: string; available: boolean }[];
-  sharpen: { id: string; name: string; path?: string; origin?: string; available: boolean }[];
-  depth?: { id: string; name: string; path?: string; origin?: string; available: boolean }[];
+  defaultDenoiseModelId?: string;
+  defaultSharpenModelId?: string;
+  denoise: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
+  sharpen: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
+  depth?: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
   activeDepthModelId?: string;
   provider: string;
 };

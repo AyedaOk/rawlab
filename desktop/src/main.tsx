@@ -45,7 +45,7 @@ function App() {
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("");
-  const { catalog, defaultDenoiseAvailable, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
+  const { catalog, defaultDenoiseAvailable, defaultDenoiseModelId, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
@@ -58,7 +58,7 @@ function App() {
     filesInput, folderInput, importFiles, choosePictures, visiblePhotos, filtersActive,
     search, setSearch, minimumRating, setMinimumRating, labelFilter, setLabelFilter, fileType, setFileType,
   } = useLibrary({
-    setNotice, defaultSharpenModelId, exportKind, recoverBatch: batch.recover, restorePresets,
+    setNotice, defaultDenoiseModelId, defaultSharpenModelId, exportKind, recoverBatch: batch.recover, restorePresets,
     resetEditor, clearHistory: (id) => history.clearHistory(id),
   });
   const {
@@ -740,7 +740,7 @@ function App() {
                   <label className="field-label">Denoise model</label>
                   <select
                     aria-label="Denoise model"
-                    value={active.modelId || (isDesktop() ? defaultDenoiseModel.id : "demo")}
+                    value={active.modelId || (isDesktop() ? defaultDenoiseModelId : "demo")}
                     onChange={(e) => change({ modelId: e.target.value })}
                   >
                     {isDesktop() ? (
@@ -1005,7 +1005,7 @@ function App() {
         >
           <section className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
              {isDesktop() ? (
-               <ModelManager refreshEditorModels={refreshEditorModels} />
+               <ModelManager refreshEditorModels={refreshEditorModels} close={() => showSettings(false)} />
              ) : (
                <>
                  <Aperture size={30} />
@@ -1014,11 +1014,11 @@ function App() {
                    Model management is available in the Linux desktop build.
                    Browser mode displays JPEG, PNG and WebP previews only.
                  </p>
+                 <div className="preferences-footer">
+                   <button className="subtle" onClick={() => showSettings(false)}>Close</button>
+                 </div>
                </>
              )}
-             <div className="preferences-footer">
-               <button className="subtle" onClick={() => showSettings(false)}>Close</button>
-             </div>
           </section>
         </dialog>
       )}

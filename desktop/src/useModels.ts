@@ -50,7 +50,9 @@ export function useModels() {
   return {
     catalog,
     defaultDenoiseAvailable: hasDenoiseModel(catalog, defaultDenoiseModel.id),
-    defaultSharpenModelId: catalog.sharpen.find((model) => model.available)?.id ?? "",
+    defaultDenoiseModelId: catalog.denoise.find((model) => model.available && model.id === catalog.defaultDenoiseModelId)?.id ?? defaultDenoiseModel.id,
+    defaultSharpenModelId: (catalog.sharpen.find((model) => model.available && model.id === catalog.defaultSharpenModelId)
+      ?? catalog.sharpen.find((model) => model.available))?.id ?? "",
     refreshModels,
     ensureDenoiseModels,
   };

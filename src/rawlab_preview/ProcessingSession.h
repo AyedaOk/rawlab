@@ -501,11 +501,17 @@ public:
   {
     const auto settings = ApplicationSettingsStore{}.load();
     QJsonArray denoise, sharpen, depth;
-    for(const auto &m : settings.denoiseModels) denoise.push_back(QJsonObject{{"id", m.id}, {"name", m.name}, {"path", m.path}, {"origin", m.origin}, {"available", QFileInfo{m.path}.isFile()}});
-    for(const auto &m : settings.sharpenModels) sharpen.push_back(QJsonObject{{"id", m.id}, {"name", m.name}, {"path", m.path}, {"origin", m.origin}, {"available", QFileInfo{m.path}.isFile()}});
-    for(const auto &m : settings.depthModels) depth.push_back(QJsonObject{{"id", m.id}, {"name", m.name}, {"path", m.path}, {"origin", m.origin}, {"available", QFileInfo{m.path}.isFile()}});
+    const auto modelJson = [](const auto &m) {
+      return QJsonObject{{"id", m.id}, {"name", m.name}, {"path", m.path}, {"origin", m.origin},
+        {"version", m.version}, {"available", QFileInfo{m.path}.isFile()}};
+    };
+    for(const auto &m : settings.denoiseModels) denoise.push_back(modelJson(m));
+    for(const auto &m : settings.sharpenModels) sharpen.push_back(modelJson(m));
+    for(const auto &m : settings.depthModels) depth.push_back(modelJson(m));
     return {{"denoise", denoise}, {"sharpen", sharpen}, {"depth", depth},
-      {"activeDepthModelId", settings.activeDepthModelId}, {"provider", settings.onnxProvider}};
+      {"activeDepthModelId", settings.activeDepthModelId}, {"provider", settings.onnxProvider},
+      {"defaultDenoiseModelId", settings.defaultDenoiseModelId},
+      {"defaultSharpenModelId", settings.defaultSharpenModelId}};
   }
   QJsonObject depth(const QString &path, const std::function<void()> &checkCancelled = {})
   {

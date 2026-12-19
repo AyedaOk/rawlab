@@ -55,15 +55,30 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
 {
   const auto operation=request["operation"].toString();
   auto settings=ApplicationSettingsStore{}.load();
-  if(operation=="settings")
+  if(operation=="settings" || operation=="settings_probe")
   {
     auto result=ProcessingSession::models();QJsonArray sam,providers;
-    for(const auto &m:settings.samModels)sam.push_back(QJsonObject{{"id",m.id},{"name",m.name},{"folder",m.folder},{"sourceId",m.sourceId},{"version",m.version},{"origin",m.origin}});
-    QString runtimeError;
-    try {for(const auto &p:rawlab::ai::OnnxSession::availableProviders(settings.onnxRuntimeLibrary.toStdString()))providers.push_back(QJsonObject{{"id",QString::fromStdString(p.id)},{"name",QString::fromStdString(p.name)}});}
+    for(const auto &m : settings.samModels)
+    {
+      const QDir folder{m.folder};
+      sam.push_back(QJsonObject{{"id",m.id},{"name",m.name},{"folder",m.folder},{"sourceId",m.sourceId},
+        {"version",m.version},{"origin",m.origin},
+        {"available",QFileInfo{folder.filePath("encoder.onnx")}.isFile() && QFileInfo{folder.filePath("decoder.onnx")}.isFile()}});
+    }
+    QString runtimeError, runtimeVersion;
+    const auto runtime = request["runtimeLibrary"].toString(settings.onnxRuntimeLibrary);
+    try {
+      const auto info = rawlab::ai::OnnxSession::probeRuntime(runtime.toStdString());
+      runtimeVersion = QString::fromStdString(info.version);
+      for(const auto &p : info.providers)
+        providers.push_back(QJsonObject{{"id",QString::fromStdString(p.id)},{"name",QString::fromStdString(p.name)}});
+    }
     catch(const std::exception &e){runtimeError=QString::fromUtf8(e.what());}
+    if(operation == "settings_probe")
+      return {{"providers",providers},{"runtimeVersion",runtimeVersion},{"runtimeError",runtimeError}};
     result["sam"]=sam;result["activeSamModelId"]=settings.activeSamModelId;result["providers"]=providers;
     result["runtimeLibrary"]=settings.onnxRuntimeLibrary;result["deviceId"]=settings.onnxDeviceId;result["runtimeError"]=runtimeError;
+    result["runtimeVersion"]=runtimeVersion;
     return result;
   }
   if(operation=="settings_save")
@@ -83,6 +98,15 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
         [&](const auto &model) { return model.id == depthId; })) throw std::runtime_error{"Selected depth model is not configured"};
       settings.activeDepthModelId = depthId;
     }
+    const auto saveDefault = [&](const QString &key, auto &value, const auto &models) {
+      if(!request.contains(key)) return;
+      const auto id = request[key].toString();
+      if(!id.isEmpty() && std::none_of(models.begin(), models.end(),
+        [&](const auto &model) { return model.id == id; })) throw std::runtime_error{"Selected default model is not configured"};
+      value = id;
+    };
+    saveDefault("defaultDenoiseModelId", settings.defaultDenoiseModelId, settings.denoiseModels);
+    saveDefault("defaultSharpenModelId", settings.defaultSharpenModelId, settings.sharpenModels);
     ApplicationSettingsStore{}.save(settings);return {{"saved",true}};
   }
   if(operation=="model_add" || operation=="model_remove")
@@ -114,6 +138,8 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
       settings.sharpenModels.removeIf([&](const auto &m){return task=="sharpen"&&m.id==id;});
       settings.samModels.removeIf([&](const auto &m){return task=="mask"&&m.id==id;});
       settings.depthModels.removeIf([&](const auto &m){return task=="depth"&&m.id==id;});
+      if(task=="denoise"&&settings.defaultDenoiseModelId==id)settings.defaultDenoiseModelId.clear();
+      if(task=="sharpen"&&settings.defaultSharpenModelId==id)settings.defaultSharpenModelId.clear();
       if(task=="depth"&&settings.activeDepthModelId==id)settings.activeDepthModelId=settings.depthModels.isEmpty()?QString{}:settings.depthModels.front().id;
       if(task=="mask"&&settings.activeSamModelId==id)settings.activeSamModelId=settings.samModels.isEmpty()?QString{}:settings.samModels.front().id;
     }

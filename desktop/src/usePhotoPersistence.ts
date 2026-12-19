@@ -74,18 +74,20 @@ export function restoreLayer(value: unknown, index: number): Layer {
     // Keep the defaults used by older recipes that omitted these fields.
     blend: layer.blend ?? 75,
     blendMode: layer.blendMode ?? "original",
+    modelId: layer.modelId || (isDesktop() ? defaultDenoiseModel.id : ""),
     marks: Array.isArray(layer.marks) ? layer.marks : [],
     points: Array.isArray(layer.points) ? layer.points : [],
   };
 }
 
 export function usePhotoPersistence({
-  photo, photosRef, setPhotos, setNotice, defaultSharpenModelId, exportKind, externalSession,
+  photo, photosRef, setPhotos, setNotice, defaultDenoiseModelId, defaultSharpenModelId, exportKind, externalSession,
 }: {
   photo: Photo;
   photosRef: React.RefObject<Photo[]>;
   setPhotos: React.Dispatch<React.SetStateAction<Photo[]>>;
   setNotice: (message: string) => void;
+  defaultDenoiseModelId: string;
   defaultSharpenModelId: string;
   exportKind: "cfa" | "linear-rgb";
   externalSession: ExternalSession | null;
@@ -180,7 +182,7 @@ export function usePhotoPersistence({
       ...(Object.keys(depthMaps).length ? { depthMaps } : {}),
       layers: p.layers.map((l) => ({
         ...l,
-        modelId: l.modelId || defaultDenoiseModel.id,
+        modelId: l.modelId || defaultDenoiseModelId,
       })),
       highlights: p.highlights,
       chromaticAberration: p.chromaticAberration,
@@ -191,7 +193,7 @@ export function usePhotoPersistence({
   }
   const recipeKey = useMemo(
     () => JSON.stringify(recipeFor(photo, exportKind)),
-    [photo, defaultSharpenModelId, exportKind],
+    [photo, defaultDenoiseModelId, defaultSharpenModelId, exportKind],
   );
 
   function scheduleRecipe(item: Photo, delay: number) {

@@ -277,7 +277,56 @@
 }
 .model-manager {
   display: grid;
-  gap: 18px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: min(540px, calc(100dvh - 96px));
+  gap: 16px;
+}
+.preferences-layout {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  min-height: 0;
+}
+.preferences-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid #383838;
+}
+.preferences-nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.preferences-nav [aria-current] {
+  background: #3b3d3b;
+  color: #e2e5e2;
+}
+.preferences-content {
+  overflow: auto;
+  padding: 0 4px 8px 16px;
+}
+.preferences-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.local-model-form,
+.preferences-confirm {
+  padding: 12px;
+  margin-bottom: 10px;
+  border: 1px solid #404040;
+  overflow-wrap: anywhere;
+}
+.model-row > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.model-row small {
+  color: var(--muted);
 }
 .preferences-header {
   display: flex;
@@ -287,19 +336,6 @@
 }
 .preferences-header h2 {
   margin: 0;
-}
-.preferences-header p {
-  margin: 3px 0 0;
-  color: var(--muted);
-}
-.provider-badge {
-  padding: 5px 9px;
-  border: 1px solid #454545;
-  border-radius: 999px;
-  color: #c9c9c9;
-  background: #202020;
-  font-size: 11px;
-  white-space: nowrap;
 }
 .preferences-section {
   min-width: 0;
@@ -326,8 +362,7 @@
   font-size: 11px;
 }
 .preferences-grid input,
-.preferences-grid select,
-.add-model-row select {
+.preferences-grid select {
   width: 100%;
   min-width: 0;
   max-width: none;
@@ -335,39 +370,15 @@
 .preferences-grid .full-field {
   grid-column: 1 / -1;
 }
-.section-action {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-.section-action.start {
-  justify-content: flex-start;
-  margin: 0 0 10px;
-}
-.section-action .primary,
-.settings-modal > .primary {
-  margin-top: 0;
-}
-.model-groups {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
 .model-group {
   min-width: 0;
-  padding: 11px;
-  border-radius: 7px;
-  background: #202020;
+  margin-top: 14px;
 }
 .model-group h3 {
   display: flex;
   justify-content: space-between;
   margin: 0 0 8px;
   font-size: 12px;
-}
-.model-group h3 span {
-  color: var(--muted);
-  font-weight: 400;
 }
 .model-row {
   display: flex;
@@ -392,35 +403,28 @@
   color: #777;
   font-size: 11px;
 }
-.add-model-row {
-  display: grid;
-  grid-template-columns: 130px 150px minmax(140px, 1fr);
-  gap: 8px;
-  margin-top: 14px;
-}
-.add-model-row button {
-  justify-self: end;
-}
 .field-error,
 .preferences-error {
   margin: 10px 0 0;
   color: #e5968f;
 }
 .preferences-status {
-  position: sticky;
-  bottom: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border: 1px solid #555;
-  border-radius: 7px;
-  background: #202020;
+  gap: 8px;
+  margin-right: auto;
+  flex-wrap: wrap;
 }
 .preferences-footer {
   display: flex;
+  align-items: center;
+  gap: 12px;
   justify-content: flex-end;
-  margin-top: 18px;
+}
+.settings-modal .preferences-footer .primary {
+  flex: none;
+  width: auto;
+  margin: 0;
 }
 
 .import-rail {
@@ -1456,19 +1460,17 @@ h1 {
     max-height: calc(100dvh - 24px);
     padding: 16px;
   }
-  .preferences-header,
-  .model-groups {
-    display: grid;
-    grid-template-columns: 1fr;
+  .preferences-layout {
+    grid-template: auto minmax(0, 1fr) / 1fr;
   }
-  .provider-badge {
-    justify-self: start;
+  .preferences-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    padding: 0 0 8px;
   }
-  .add-model-row {
-    grid-template-columns: 1fr;
-  }
-  .add-model-row button {
-    justify-self: stretch;
+  .preferences-content {
+    padding-left: 0;
   }
 }
 .modal h2 {
@@ -1481,9 +1483,6 @@ h1 {
 }
 .modal .primary {
   margin-top: 18px;
-}
-.settings-modal .section-action .primary {
-  margin-top: 0;
 }
 @media (max-width: 1000px) {
   .editor-workspace {
