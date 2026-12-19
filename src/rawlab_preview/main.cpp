@@ -295,15 +295,19 @@ int main(int argc, char **argv)
           if(!queue) throw std::runtime_error{"No recoverable batch exists"};
            int completed = queue->completed();
            const auto reportBatch = [&](const QString &stage, const int progress = -1, const int total = -1) {
+             if(progress >= 0)
+             {
+               reply({{"progress", progress}, {"total", total}, {"stage", stage}});
+               return;
+             }
              QJsonArray jobs;
              for(const auto &item : queue->jobs)
                jobs.push_back(QJsonObject{{"source", item.source}, {"output", item.output},
                  {"state", static_cast<int>(item.state)}, {"message", item.message},
                  {"completed", item.state == BatchQueue::State::Completed}});
-             reply({{"progress", progress < 0 ? queue->completed() : progress},
-               {"total", total < 0 ? static_cast<int>(queue->jobs.size()) : total},
+             reply({{"progress", completed}, {"total", static_cast<int>(queue->jobs.size())},
                {"stage", stage}, {"snapshot", queue->snapshotId}, {"jobs", jobs},
-               {"completed", queue->completed()}, {"remaining", queue->remaining()}});
+               {"completed", completed}, {"remaining", queue->remaining()}});
            };
           for(auto &job : queue->jobs)
           {
@@ -463,6 +467,28 @@ int main(int argc, char **argv)
                 checkCancelled(); reply({{"progress", done}, {"total", total}, {"stage", stage}});
               });
           }
+          if(operation == "export" || operation == "export_linear")
+          {
+            checkCancelled();
+            const QString destination = request["output"].toString();
+            if(destination.isEmpty() || QFileInfo::exists(destination)) throw std::runtime_error{"Choose a new DNG path; existing files are not overwritten"};
+            const auto temporary = destination + ".rawlab-" + QUuid::createUuid().toString(QUuid::Id128);
+            try
+            {
+              const auto optics = operation == "export_linear"
+                ? opticsFromRecipe(recipe) : rawlab::image::OpticsOptions{};
+              const auto previews = dngPreviews(*processed, optics);
+              if(operation == "export_linear")
+                rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(temporary.toStdString(), *processed, optics, &previews);
+              else
+                rawlab::dng::TiffDngWriter{}.writeCfaDng(temporary.toStdString(), *processed, &previews);
+              checkCancelled();
+              rawlab::dng::publish(temporary.toStdString(), destination.toStdString());
+            }
+            catch(...) { QFile::remove(temporary); throw; }
+            reply({{"version", 1}, {"output", destination}});
+            continue;
+          }
           if(operation == "process" || operation == "recompose")
             reply({{"progress", 0}, {"total", 0}, {"stage", "Rendering preview"}});
            const auto corrections = recipe["outputKind"].toString("cfa") == "linear-rgb"
@@ -508,28 +534,6 @@ int main(int argc, char **argv)
             }
          checkCancelled();
           if(rememberResult || operation == "recompose") response["resultId"] = resultId;
-         if(operation == "export" || operation == "export_linear")
-        {
-          const QString destination = request["output"].toString();
-          if(destination.isEmpty() || QFileInfo::exists(destination)) throw std::runtime_error{"Choose a new DNG path; existing files are not overwritten"};
-          const auto temporary = destination + ".rawlab-" + QUuid::createUuid().toString(QUuid::Id128);
-          try
-          {
-             const auto previews = dngPreviews(*processed, operation == "export_linear"
-               ? opticsFromRecipe(request["recipe"].toObject()) : rawlab::image::OpticsOptions{});
-             if(operation == "export_linear")
-                rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(temporary.toStdString(), *processed,
-                  opticsFromRecipe(request["recipe"].toObject()), &previews);
-             else
-             {
-               rawlab::dng::TiffDngWriter{}.writeCfaDng(temporary.toStdString(), *processed, &previews);
-            }
-            checkCancelled();
-            rawlab::dng::publish(temporary.toStdString(), destination.toStdString());
-          }
-          catch(...) { std::error_code ec; std::filesystem::remove(temporary.toStdString(), ec); throw; }
-          response["output"] = destination;
-        }
         reply(response);
       }
       catch(const std::exception &error) { reply({{"error", QString::fromUtf8(error.what())}}); }

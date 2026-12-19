@@ -172,12 +172,14 @@ int main(int argc, char **argv)
    if(staleDetail["error"].toString().isEmpty()) return 1;
   const QString output=directory.filePath("export.dng");
   request["operation"]="export";request["output"]=output;
-  if(send(request)["output"].toString()!=output || !QFile::exists(output))return 1;
+  const auto cfaReply = send(request);
+  if(cfaReply.contains("png") || cfaReply["output"].toString()!=output || !QFile::exists(output))return 1;
   if(!hasWindowsExifPointer(output)) return 1;
   if(send(request)["error"].toString().isEmpty())return 1;
   const QString linearOutput=directory.filePath("linear.dng");
   request["operation"]="export_linear";request["output"]=linearOutput;
-  if(send(request)["output"].toString()!=linearOutput || !QFile::exists(linearOutput))return 1;
+  const auto linearReply = send(request);
+  if(linearReply.contains("png") || linearReply["output"].toString()!=linearOutput || !QFile::exists(linearOutput))return 1;
   if(!hasWindowsExifPointer(linearOutput)) return 1;
   TIFF *linear = TIFFOpen(linearOutput.toStdString().c_str(), "r");
   if(!linear) return 1;
@@ -361,6 +363,8 @@ int main(int argc, char **argv)
    {
      while(!server.canReadLine()) if(!server.waitForReadyRead(10000)) return 1;
      const auto response = QJsonDocument::fromJson(server.readLine()).object();
+     if(response.contains("progress") && response["stage"] != "Processing batch"
+        && response["stage"] != "Batch checkpoint" && response.contains("jobs")) return 1;
      if(response.contains("progress") && response["stage"].toString() == "Batch checkpoint"
         && response["completed"].toInt() == 1 && !QFileInfo::exists(cancelPath))
      {
