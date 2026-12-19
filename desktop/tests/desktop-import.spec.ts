@@ -51,6 +51,7 @@ test('RAW thumbnails, metadata and quality changes use the native renderer', asy
         }
         if(command === 'processing_models') return {models:{denoise:[{id:'hf:rawdenoise-okeinla-v1.1',name:'Okeinla 1.1',available:true}],sharpen:[],provider:'cpu'}};
         if(command === 'desktop_control') {
+          if(args.request.operation === 'library_add') return {paths:args.request.paths};
           if(args.request.operation === 'recipe_load') return {outcome:'missing',recipe:null};
           if(args.request.operation === 'recipe_save') return {saved:true};
         }

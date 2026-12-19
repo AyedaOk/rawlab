@@ -7,9 +7,17 @@ function nativeBridge(paths: string[]) {
     const paths = ${JSON.stringify(paths)};
     const png = ${JSON.stringify(png)};
     const calls = [];
+    const callbacks = [];
     Object.assign(window, { isTauri: true, __libraryCalls: calls, __TAURI_INTERNALS__: {
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback: callback => callbacks.push(callback) - 1,
       invoke: async (command, args) => {
         calls.push({ command, args: args ? JSON.parse(JSON.stringify(args)) : args });
+        if (command === 'plugin:event|listen') {
+          if (args.event === 'tauri://close-requested') window.requestCloseForTest = () => callbacks[args.handler]({event: args.event, id: 1, payload: null});
+          return 1;
+        }
+        if (command === 'plugin:window|destroy') return null;
         if (command === 'external_session' || command === 'supersede_previews') return null;
         if (command === 'plugin:app|version') return '0.1.0';
         if (command === 'plugin:dialog|open') return ['/photos/a.ARW', '/photos/b.ARW', '/photos/b.ARW'];
@@ -24,7 +32,10 @@ function nativeBridge(paths: string[]) {
           const request = args.request;
           if (request.operation === window.failSave && request.path === '/photos/b.ARW') throw new Error('disk full');
           if (request.operation === 'library_list') return { paths };
-          if (request.operation === 'library_add') return { paths: request.paths };
+          if (request.operation === 'library_add') {
+            if (window.failImport) throw new Error('disk full');
+            return { paths: request.paths };
+          }
           if (request.operation === 'preset_list') return { names: [] };
           if (request.operation === 'batch_status') return { snapshot: null, jobs: [], completed: 0, remaining: 0 };
           if (request.operation === 'recipe_load') return { outcome: 'missing', recipe: null };
@@ -53,6 +64,51 @@ test('RAW import skips restored paths and repeats within the picker', async ({ p
   await page.getByRole('button', { name: 'Import Pictures', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select b.ARW' })).toHaveCount(1);
   await expect(page.locator('.photo-card')).toHaveCount(2);
+});
+
+test('failed RAW library writes leave the picker selection retryable', async ({ page }) => {
+  await page.addInitScript(nativeBridge([]));
+  await page.goto('/');
+  const picker = page.getByRole('button', { name: 'Import Pictures', exact: true });
+  await page.evaluate(() => { (window as any).failImport = true; });
+  await picker.click();
+  await expect(page.getByText(/Could not save library:.*disk full/)).toBeVisible();
+  await expect(page.locator('.photo-card')).toHaveCount(0);
+  await page.evaluate(() => { (window as any).failImport = false; });
+  await picker.click();
+  await expect(page.locator('.photo-card')).toHaveCount(2);
+});
+
+test('Delete only removes visible selected photos', async ({ page }) => {
+  await page.addInitScript(nativeBridge(['/photos/a.ARW', '/photos/b.ARW']));
+  await page.goto('/');
+  await page.locator('.photo-card').first().click();
+  await page.locator('.photo-card').last().click({ modifiers: ['Control'] });
+  const filter = page.getByRole('button', { name: 'Filter photographs' });
+  await filter.click();
+  await page.getByLabel('Filter filename').fill('a.ARW');
+  await filter.click();
+  await expect(page.locator('.library-footer')).toContainText('1 selected');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.photo-card')).toHaveCount(0);
+  expect(await removeCalls(page, '/photos/a.ARW')).toBe(true);
+  expect(await removeCalls(page, '/photos/b.ARW')).toBe(false);
+});
+
+test('switching and closing only flush edited fields once', async ({ page }) => {
+  await page.addInitScript(nativeBridge(['/photos/a.ARW', '/photos/b.ARW']));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Select a.ARW' }).dblclick();
+  await page.getByRole('button', { name: 'Rate 3 stars' }).click();
+  await page.getByRole('button', { name: 'Edit b.ARW' }).click();
+  await page.getByRole('slider', { name: 'Blend with denoised' }).fill('41');
+  await page.evaluate(() => (window as any).requestCloseForTest());
+  const calls = await page.evaluate(() => (window as any).__libraryCalls);
+  expect(calls.some((call: any) => call.command === 'plugin:window|destroy')).toBe(true);
+  expect(calls.map((call: any) => call.args?.request)
+    .filter((request: any) => request?.operation.endsWith('_save'))
+    .map((request: any) => [request.operation, request.path]))
+    .toEqual([['library_metadata_save', '/photos/a.ARW'], ['recipe_save', '/photos/b.ARW']]);
 });
 
 test('removes library photographs with Delete and the context menu', async ({ page }) => {

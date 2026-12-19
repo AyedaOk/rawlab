@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   finishExternal, isDesktop, libraryMetadata, loadRecipe, renderRaw, saveLibraryMetadata, saveRecipe,
@@ -82,9 +82,8 @@ export function usePhotoPersistence({
   const pendingExternalExit = useRef<number | undefined>(undefined);
   const [externalPendingExit, setExternalPendingExit] = useState(false);
   externalSessionRef.current = externalSession;
-  // The window listener outlives the initial model catalog.
-  const enqueueOnClose = useRef(enqueuePhotoPersistence);
-  enqueueOnClose.current = enqueuePhotoPersistence;
+  const changedRecipes = useRef(new Set<number>());
+  const changedMetadata = useRef(new Set<number>());
   const photoRevisions = useRef(new Map<number, number>());
   const metadataRevisions = useRef(new Map<number, number>());
   const loadedRecipes = useRef(new Set<number>());
@@ -92,7 +91,7 @@ export function usePhotoPersistence({
   const persistence = useRef<PersistenceQueue | null>(null);
   const closing = useRef(false);
   const closeFailed = useRef(false);
-  const [restoreEpoch, setRestoreEpoch] = useState(0);
+  const [, setRestoreEpoch] = useState(0);
   const recipeRevision = (id: number) => photoRevisions.current.get(id) ?? 0;
   useEffect(() => () => {
     void persistence.current?.flushAll();
@@ -134,12 +133,7 @@ export function usePhotoPersistence({
         setNotice("Saving changes before closing...");
         let timeout: number | undefined;
         try {
-          const save = (async () => {
-            while (loadingRecipes.current.size)
-              await new Promise((resolve) => window.setTimeout(resolve, 10));
-            for (const item of photosRef.current) enqueueOnClose.current(item);
-            return persistence.current?.flushAll();
-          })();
+          const save = persistence.current!.flushAll();
           const timeoutReached = new Promise<"timeout">((resolve) => {
             timeout = window.setTimeout(() => resolve("timeout"), 10_000);
           });
@@ -201,30 +195,42 @@ export function usePhotoPersistence({
     const labels = [...(item.labels ?? [])];
     persistence.current!.schedule(`metadata:${path}`, delay, () => saveLibraryMetadata(path, item.rating, labels));
   }
-  function enqueuePhotoPersistence(item: Photo) {
-    scheduleRecipe(item, 0);
-    if (isDesktop() && loadedMetadata.current.has(item.id)) scheduleMetadata(item, 0);
-  }
-  useEffect(() => {
-    scheduleRecipe(photo, 700);
-  }, [photo.id, photo.rawPath, photo.previewWidth, photo.previewHeight, recipeKey, restoreEpoch]);
-  useEffect(() => {
-    if (!isDesktop() || !photo.rawPath || !loadedMetadata.current.has(photo.id)) return;
-    scheduleMetadata(photo, 300);
-  }, [photo.id, photo.rawPath, photo.rating, photo.labels]);
+  // Transfer edits to the retryable queue before a switch or window close.
+  useLayoutEffect(() => {
+    if (changedRecipes.current.delete(photo.id)) scheduleRecipe(photo, 700);
+    if (changedMetadata.current.delete(photo.id)) scheduleMetadata(photo, 300);
+  }, [photo]);
 
   async function restoreExternalRecipe(photo: Photo, source: string, cancelled: () => boolean) {
-    const preview = await renderRaw(photo.rawPath!, false, 400, true);
-    const stored = (await loadRecipe(source, preview.width, preview.height)).recipe;
-    if (stored && !cancelled()) {
-      loadedRecipes.current.add(photo.id);
-      setPhotos((items) => items.map((item) => item.id === photo.id ? {
-        ...item, layers: stored.layers.map((layer, index) => ({ ...initialLayer(), id: index, ...(layer as Partial<Layer>) })),
-         highlights: stored.highlights !== false, sharpenModelId: stored.sharpenModelId,
-         chromaticAberration: stored.chromaticAberration === true,
-         lensCorrection: stored.lensCorrection === true,
-         depthMaps: stored.depthMaps,
-      } : item));
+    const { id } = photo;
+    const revision = recipeRevision(id);
+    const task = restore();
+    loadingRecipes.current.set(id, task);
+    try {
+      await task;
+    } finally {
+      if (loadingRecipes.current.get(id) === task) loadingRecipes.current.delete(id);
+    }
+
+    async function restore() {
+      try {
+        const preview = await renderRaw(photo.rawPath!, false, 400, true);
+        if (cancelled()) return;
+        const { recipe } = await loadRecipe(source, preview.width, preview.height);
+        if (cancelled() || loadingRecipes.current.get(id) !== task || recipeRevision(id) !== revision) return;
+        if (!recipe) return readPhotoRecipe(photo, photo.rawPath!, cancelled);
+        loadedRecipes.current.add(id);
+        setPhotos((items) => items.map((item) => item.id === id ? {
+          ...item, layers: recipe.layers.map((layer, index) => ({ ...initialLayer(), id: index, ...(layer as Partial<Layer>) })),
+          highlights: recipe.highlights !== false, sharpenModelId: recipe.sharpenModelId,
+          chromaticAberration: recipe.chromaticAberration === true,
+          lensCorrection: recipe.lensCorrection === true,
+          depthMaps: recipe.depthMaps,
+        } : item));
+      } catch (error) {
+        if (!cancelled() && loadingRecipes.current.get(id) === task)
+          setRecipeError({ id, message: `Could not restore external recipe from ${source}: ${String(error)}` });
+      }
     }
   }
   async function restoreMetadata(item: Photo, cancelled = () => false) {
@@ -312,6 +318,8 @@ export function usePhotoPersistence({
     });
   }
   function forgetPhoto(item: Photo) {
+    changedRecipes.current.delete(item.id);
+    changedMetadata.current.delete(item.id);
     photoRevisions.current.delete(item.id);
     metadataRevisions.current.delete(item.id);
     loadedRecipes.current.delete(item.id);
@@ -320,9 +328,11 @@ export function usePhotoPersistence({
     loadingRecipes.current.delete(item.id);
   }
   function markRecipeChanged(id: number) {
+    changedRecipes.current.add(id);
     photoRevisions.current.set(id, recipeRevision(id) + 1);
   }
   function markMetadataChanged(id: number) {
+    changedMetadata.current.add(id);
     metadataRevisions.current.set(id, (metadataRevisions.current.get(id) ?? 0) + 1);
   }
   function flushPreviousPhoto(path: string) {
@@ -333,7 +343,7 @@ export function usePhotoPersistence({
     return await persistence.current!.flush(`recipe:${path}`) && persistence.current!.flush(`metadata:${path}`);
   }
   async function flushBeforeExport(photo: Photo) {
-    enqueuePhotoPersistence(photo);
+    if (externalSession) scheduleRecipe(photo, 0);
     if (!await persistence.current!.flushAll()) throw new Error("Could not save changes. Retry save before exporting.");
   }
   async function finishSavedExternal(code: number) {

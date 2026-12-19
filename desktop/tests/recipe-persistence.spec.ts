@@ -190,9 +190,10 @@ test('recipe controls wait for restoration and ratings do not discard saved laye
   await page.evaluate(() => (window as any).__resolveRecipeLoad());
   await expect(page.getByRole('slider',{name:'Blend with denoised'})).toHaveValue('12');
   await expect(page.getByRole('slider',{name:'Blend with denoised'})).toBeEnabled();
+  await page.getByRole('slider',{name:'Blend with denoised'}).fill('13');
   await expect.poll(() => page.evaluate(() => (window as any).__recipeSaves.length)).toBe(1);
   const saved = await page.evaluate(() => (window as any).__recipeSaves[0]);
-  expect(saved.recipe.layers[0].blend).toBe(12);
+  expect(saved.recipe.layers[0].blend).toBe(13);
   expect(saved.recipe.layers[1].name).toBe('Saved subject');
   expect([saved.width,saved.height]).toEqual([321,213]);
   expect(await page.evaluate(() => (window as any).__recipeLoads())).toBe(1);

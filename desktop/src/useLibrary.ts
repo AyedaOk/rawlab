@@ -38,7 +38,7 @@ export function useLibrary({
   const importing = useRef(false);
   const [photos, setPhotos] = useState<Photo[]>(() => isDesktop() ? [] : [demo]);
   const [currentId, setCurrentId] = useState(0);
-  const [selection, setSelection] = useState<number[]>([]);
+  const [selectedIds, setSelection] = useState<number[]>([]);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: number } | null>(null);
   const [library, setLibrary] = useState(true);
   const libraryRef = useRef(library);
@@ -110,6 +110,8 @@ export function useLibrary({
       (!labelFilter || (p.labels ?? []).includes(labelFilter)) &&
       (!fileType || p.kind === fileType),
   );
+  const visibleIds = new Set(visiblePhotos.map(item => item.id));
+  const selection = selectedIds.filter(id => visibleIds.has(id));
   function openPhoto(id: number) {
     const selected = photos.find((item) => item.id === id) ?? photos[0];
     if (!selected) return;
@@ -192,9 +194,14 @@ export function useLibrary({
           });
         }
         if (rawPhotos.length) {
+          try {
+            await addLibraryPaths(rawPhotos.map((p) => p.rawPath!));
+          } catch (error) {
+            setNotice(`Could not save library: ${String(error)}. Import the pictures again to retry.`);
+            return;
+          }
           setPhotos((ps) => [...ps.filter((p) => p.kind !== "demo"), ...rawPhotos]);
           setSelection(rawPhotos.map((p) => p.id));
-          void addLibraryPaths(rawPhotos.map((p) => p.rawPath!)).catch((error) => setNotice(`Could not save library: ${String(error)}`));
           for (const raw of rawPhotos) void restoreMetadata(raw);
         }
         let failures = 0;
@@ -272,7 +279,7 @@ export function useLibrary({
   }
   async function removePhotos(ids: number[]) {
     if (closing.current || !ids.length) return;
-    const targets = photosRef.current.filter((item) => ids.includes(item.id));
+    const targets = visiblePhotos.filter((item) => ids.includes(item.id));
     if (!targets.length) return;
     const removed = new Set(targets.map((item) => item.id));
     const paths = targets
