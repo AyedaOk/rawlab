@@ -38,7 +38,7 @@ export default function BatchDialog({ batchDialogOpen, batchBusy, batchQueue, ba
         </div>
         {!batchBusy && <div className="dialog-actions">
           {!batchRecoveryError && !!batchQueue?.remaining && <button disabled={blocked} className="button" onClick={() => void retry()}>Retry unfinished</button>}
-          <button disabled={blocked} className="button secondary" onClick={() => void discard()}>Discard recovery</button>
+          {batchQueue?.snapshot && <button disabled={blocked} className="button secondary" onClick={() => void discard()}>Discard recovery</button>}
         </div>}
       </section>
     </dialog>

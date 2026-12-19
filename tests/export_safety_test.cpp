@@ -140,8 +140,16 @@ int main(int argc, char **argv)
     const auto unrelated = root.filePath("notes");
     if(!root.mkdir("notes")) return 1;
     write(unrelated + "/recipe.json", "keep");
+    const auto prefix = root.filePath(queue.snapshotId + "/recipe-layer-1-");
+    const auto base = prefix + "base-" + QString(40, 'a') + ".png";
+    const auto category = prefix + "category-2-" + QString(40, 'b') + ".png";
+    const auto other = prefix + "base-not-a-hash.png";
+    for(const auto &path : {base, category, other}) write(path, "mask");
     BatchQueueStore::pruneSnapshots(queue.snapshotId);
+    if(!QFile::exists(base) || !QFile::exists(category)) return 1;
     if(!QFile::exists(recipePath) || !QFile::remove(checkpoint)) return 1;
+    BatchQueueStore::pruneSnapshots();
+    if(QFile::exists(base) || QFile::exists(category) || read(other) != "mask" || !QFile::remove(other)) return 1;
     BatchQueueStore::pruneSnapshots();
     if(root.exists(queue.snapshotId) || read(unrelated + "/recipe.json") != "keep") return 1;
   }

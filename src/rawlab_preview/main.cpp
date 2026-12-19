@@ -310,21 +310,18 @@ int main(int argc, char **argv)
             QJsonObject recipes;
             auto queue = loadVerifiedBatchQueue(&recipes);
           if(!queue) throw std::runtime_error{"No recoverable batch exists"};
-           int completed = queue->completed();
+           requireBatchSnapshot(request, queue->snapshotId);
            const auto reportBatch = [&](const QString &stage, const int progress = -1, const int total = -1) {
              if(progress >= 0)
              {
                reply({{"progress", progress}, {"total", total}, {"stage", stage}});
                return;
              }
-             QJsonArray jobs;
-             for(const auto &item : queue->jobs)
-               jobs.push_back(QJsonObject{{"source", item.source}, {"output", item.output},
-                 {"state", static_cast<int>(item.state)}, {"message", item.message},
-                 {"completed", item.state == BatchQueue::State::Completed}});
-             reply({{"progress", completed}, {"total", static_cast<int>(queue->jobs.size())},
-               {"stage", stage}, {"snapshot", queue->snapshotId}, {"jobs", jobs},
-               {"completed", completed}, {"remaining", queue->remaining()}});
+             auto status = batchJson(*queue);
+             status["progress"] = status["completed"];
+             status["total"] = static_cast<int>(queue->jobs.size());
+             status["stage"] = stage;
+             reply(status);
            };
           for(auto &job : queue->jobs)
           {
@@ -372,7 +369,6 @@ int main(int argc, char **argv)
               }
               catch(...) { QFile::remove(temporary); throw; }
               job.state = BatchQueue::State::Completed;
-              ++completed;
             }
             catch(const std::exception &error)
             {
@@ -391,13 +387,8 @@ int main(int argc, char **argv)
               break;
             }
           }
-          QJsonArray jobs;
-          for(const auto &job : queue->jobs)
-            jobs.push_back(QJsonObject{{"source", job.source}, {"output", job.output},
-              {"state", static_cast<int>(job.state)}, {"message", job.message},
-              {"completed", job.state == BatchQueue::State::Completed}});
-          QJsonObject status{{"snapshot", queue->snapshotId}, {"jobs", jobs},
-            {"completed", queue->completed()}, {"remaining", queue->remaining()}, {"version", 1}};
+          auto status = batchJson(*queue);
+          status["version"] = 1;
           reply(status);
           continue;
         }

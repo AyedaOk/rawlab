@@ -106,7 +106,7 @@ export const libraryMetadata = (path: string) => control<LibraryMetadata>({ oper
 export const saveLibraryMetadata = (path: string, rating: number, labels: string[]) =>
   control<LibraryMetadata>({ operation: 'library_metadata_save', path, rating, labels });
 export type BatchJob = { source: string; output: string; state: number; message: string; completed: boolean };
-export type BatchStatus = { snapshot: string | null; jobs: BatchJob[]; completed: number; remaining: number };
+export type BatchStatus = { snapshot: string | null; recoveryError?: string; jobs: BatchJob[]; completed: number; remaining: number };
 function readBatchStatus(value: unknown): BatchStatus {
   if (!value || typeof value !== 'object') throw new Error('Invalid batch status response');
   const status = value as Partial<BatchStatus>;
@@ -120,6 +120,7 @@ function readBatchStatus(value: unknown): BatchStatus {
   };
   if (!Array.isArray(status.jobs) || !status.jobs.every(validJob)
     || !validCount(status.completed) || !validCount(status.remaining)
+    || (status.recoveryError !== undefined && typeof status.recoveryError !== 'string')
     || !(status.snapshot === null || typeof status.snapshot === 'string'))
     throw new Error('Invalid batch status response');
   return status as BatchStatus;
@@ -128,11 +129,11 @@ const batchControl = (request: Record<string, unknown>) => control(request).then
 export const createBatch = (sources: string[], outputDirectory: string, recipe: unknown, recipes: unknown[] = [], width = 1024, height = 1024) =>
   batchControl({ operation: 'batch_create', sources, outputDirectory, recipe, recipes, width, height });
 export const batchStatus = () => batchControl({ operation: 'batch_status' });
-export const retryBatch = () => batchControl({ operation: 'batch_retry' });
-export const cancelBatch = () => batchControl({ operation: 'batch_cancel' });
-export const discardBatch = () => batchControl({ operation: 'batch_discard' });
+export const retryBatch = (snapshot: string) => batchControl({ operation: 'batch_retry', snapshot });
+export const cancelBatch = (snapshot: string) => batchControl({ operation: 'batch_cancel', snapshot });
+export const discardBatch = (snapshot: string) => batchControl({ operation: 'batch_discard', snapshot });
 export const cancelBatchProcessing = () => invoke("cancel_batch_processing");
-export const runBatch = () => batchControl({ operation: 'batch_run' });
+export const runBatch = (snapshot: string) => batchControl({ operation: 'batch_run', snapshot });
 export type ModelCatalog = {
   denoise: { id: string; name: string; path?: string; origin?: string; available: boolean }[];
   sharpen: { id: string; name: string; path?: string; origin?: string; available: boolean }[];
@@ -191,8 +192,9 @@ export async function processBatch(
   onProgress?: (status: BatchStatus) => void,
 ) {
   let status = await createBatch(sources, outputDirectory, recipes[0] ?? {}, recipes);
+  if (!status.snapshot) throw new Error("Missing batch snapshot");
   onProgress?.(status);
-  status = await (cancelled() ? cancelBatch() : runBatch());
+  status = await (cancelled() ? cancelBatch(status.snapshot) : runBatch(status.snapshot));
   onProgress?.(status);
   return status;
 }

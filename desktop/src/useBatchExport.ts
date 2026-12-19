@@ -36,10 +36,11 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
   const [pending, setPending] = useState(false);
   const blocked = pending || processing || batchBusy;
 
-  function onProgress(payload: Partial<BatchStatus>) {
-    if (payload.jobs && payload.snapshot) {
-      setBatchQueue({ snapshot: payload.snapshot, jobs: payload.jobs,
-        completed: payload.completed ?? 0, remaining: payload.remaining ?? 0 });
+  function onProgress({ jobs, snapshot, completed, remaining }: Partial<BatchStatus>) {
+    if (jobs && snapshot) {
+      setBatchQueue(current => current?.snapshot === snapshot
+        ? { snapshot, jobs, completed: completed ?? 0, remaining: remaining ?? 0 }
+        : current);
     }
   }
 
@@ -48,8 +49,8 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
     try {
       const status = await loadBatchStatus();
       setBatchQueue(status);
-      setBatchRecoveryError("");
-      setBatchDialogOpen(show && Boolean(status.snapshot));
+      setBatchRecoveryError(status.recoveryError ?? "");
+      setBatchDialogOpen(show && Boolean(status.snapshot) && !status.recoveryError);
     } catch (error) {
       setBatchQueue(null);
       setBatchRecoveryError(String(error));
@@ -129,12 +130,13 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
   }
 
   async function retry() {
-    if (blocked) return;
+    const snapshot = batchQueue?.snapshot;
+    if (blocked || !snapshot || batchRecoveryError) return;
     batchCancelled.current = false;
     setBatchBusy(true);
     try {
-      setBatchQueue(await retryBatch());
-      const result = await (batchCancelled.current ? cancelBatch() : runBatch());
+      setBatchQueue(await retryBatch(snapshot));
+      const result = await (batchCancelled.current ? cancelBatch(snapshot) : runBatch(snapshot));
       setBatchQueue(result);
       setBatchRecoveryError("");
       setNotice(batchOutcome(result));
@@ -148,14 +150,15 @@ export function useBatchExport({ ensureDenoiseModels, setNotice, setProgress, re
   }
 
   async function discard() {
-    if (blocked) return;
+    if (blocked || !batchQueue?.snapshot) return;
     setPending(true);
     try {
-      setBatchQueue(await discardBatch());
+      setBatchQueue(await discardBatch(batchQueue.snapshot));
       setBatchRecoveryError("");
       setBatchDialogOpen(false);
       setNotice("Batch recovery data was discarded.");
     } catch (error) {
+      await recover();
       setNotice(`Could not discard batch recovery data: ${String(error)}`);
     } finally {
       setPending(false);

@@ -27,12 +27,16 @@ public:
     const QDir root{directory()};
     if(QFileInfo{root.path()}.isSymLink()) return;
     const QRegularExpression snapshotName{QStringLiteral("^[0-9a-f]{32}$")};
+    const QRegularExpression maskName{QStringLiteral(
+      R"(^recipe-layer--?[0-9]+-(base|category-[0-2])-[0-9a-f]{40}\.png(\.tmp-[0-9a-f]{32})?\z)")};
     for(const auto &id : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
     {
       if(id == keep || !snapshotName.match(id).hasMatch()) continue;
       const QDir snapshot{root.filePath(id)};
       for(const auto &file : {"recipe.json", "recipes.json", "models.json"})
         QFile::remove(snapshot.filePath(file));
+      for(const auto &file : snapshot.entryList(QDir::Files | QDir::NoSymLinks))
+        if(maskName.match(file).hasMatch()) QFile::remove(snapshot.filePath(file));
       root.rmdir(id);
     }
   }

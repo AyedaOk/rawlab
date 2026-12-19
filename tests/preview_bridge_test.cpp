@@ -320,9 +320,9 @@ int main(int argc, char **argv)
                     {"recipe", recipe}, {"width", 64}, {"height", 96}};
   const auto created = send(batch);
   if(created["remaining"].toInt() != 1 || created["jobs"].toArray().size() != 1) return 1;
-  if(send({{"operation", "batch_cancel"}})["remaining"].toInt() != 1) return 1;
-   if(send({{"operation", "batch_retry"}})["jobs"].toArray().at(0).toObject()["state"].toInt(-1) != 0) return 1;
-   const auto batchRun = send({{"operation", "batch_run"}});
+  if(send({{"operation", "batch_cancel"}, {"snapshot", created["snapshot"]}})["remaining"].toInt() != 1) return 1;
+   if(send({{"operation", "batch_retry"}, {"snapshot", created["snapshot"]}})["jobs"].toArray().at(0).toObject()["state"].toInt(-1) != 0) return 1;
+   const auto batchRun = send({{"operation", "batch_run"}, {"snapshot", created["snapshot"]}});
     if(batchRun["completed"].toInt() != 1 || !QFile::exists(directory.filePath("test with spaces-rawlab.dng"))) {
      std::cerr << "batch run failed: " << QJsonDocument{batchRun}.toJson().constData()
                << QJsonDocument{send({{"operation", "batch_status"}})}.toJson().constData();
@@ -354,9 +354,14 @@ int main(int argc, char **argv)
       || stagedRecipes.write(QJsonDocument{QJsonArray{recipe, secondRecipe}}.toJson()) < 1) return 1;
    stagedRecipes.close();
    const auto recoverableBatch = send(batch);
+   for(const auto *operation : {"batch_run", "batch_retry", "batch_cancel", "batch_discard"})
+   {
+     if(send({{"operation", operation}})["error"].toString().isEmpty()
+        || send({{"operation", operation}, {"snapshot", created["snapshot"]}})["error"].toString().isEmpty()) return 1;
+   }
    if(!QFile::remove(recipesPath)) return 1;
    const QString cancelPath = directory.filePath("cancel-batch");
-   server.write(QJsonDocument{QJsonObject{{"operation", "batch_run"}, {"cancelPath", cancelPath}}}.toJson(QJsonDocument::Compact)+'\n');
+   server.write(QJsonDocument{QJsonObject{{"operation", "batch_run"}, {"snapshot", recoverableBatch["snapshot"]}, {"cancelPath", cancelPath}}}.toJson(QJsonDocument::Compact)+'\n');
    server.waitForBytesWritten();
    QJsonObject cancelledRun;
    for(;;)
@@ -382,8 +387,8 @@ int main(int argc, char **argv)
    server.waitForFinished();
    server.start(QString::fromLocal8Bit(argv[1]), {"--serve"});
    if(!server.waitForStarted()) return 1;
-   if(send({{"operation", "batch_retry"}})["remaining"].toInt() != 1) return 1;
-   const auto resumed = send({{"operation", "batch_run"}});
+   if(send({{"operation", "batch_retry"}, {"snapshot", recoverableBatch["snapshot"]}})["remaining"].toInt() != 1) return 1;
+   const auto resumed = send({{"operation", "batch_run"}, {"snapshot", recoverableBatch["snapshot"]}});
    firstFile.close();
      if(resumed["completed"].toInt() != 2 || !firstFile.open(QIODevice::ReadOnly)
         || firstFile.readAll() != firstPublished || !QFileInfo::exists(recoveryDirectory + "/second-rawlab.dng")) return 1;
@@ -397,6 +402,19 @@ int main(int argc, char **argv)
    if(hasLinearMain) TIFFGetField(secondExport, TIFFTAG_PHOTOMETRIC, &secondPhotometric);
    TIFFClose(secondExport);
    if(secondPhotometric != 34892) return 1;
+#ifdef Q_OS_LINUX
+   QFile checkpoint{directory.filePath("RawLab/RawLab/batch/current.json")};
+   if(!checkpoint.exists() || !checkpoint.open(QIODevice::WriteOnly) || checkpoint.write("bad") != 3) return 1;
+   checkpoint.close();
+   const auto damaged = send({{"operation", "batch_status"}});
+   if(damaged["recoveryError"].toString().isEmpty() || !checkpoint.open(QIODevice::WriteOnly)
+      || checkpoint.write("changed") != 7) return 1;
+   checkpoint.close();
+   if(send({{"operation", "batch_discard"}, {"snapshot", damaged["snapshot"]}})["error"].toString().isEmpty()) return 1;
+   const auto changed = send({{"operation", "batch_status"}});
+   if(!send({{"operation", "batch_discard"}, {"snapshot", changed["snapshot"]}})["snapshot"].isNull()
+      || checkpoint.exists()) return 1;
+#endif
    const QString externalOutput = directory.filePath("darktable output.dng");
    const QString externalRequest = directory.filePath("darktable-request");
    QFile externalRequestFile{externalRequest};

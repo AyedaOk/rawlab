@@ -18,6 +18,39 @@
 #include <functional>
 #include <stdexcept>
 
+inline QJsonObject batchJson(const BatchQueue &queue)
+{
+  QJsonArray jobs;
+  for(const auto &job : queue.jobs)
+    jobs.push_back(QJsonObject{{"source", job.source}, {"output", job.output},
+      {"state", static_cast<int>(job.state)}, {"message", job.message},
+      {"completed", job.state == BatchQueue::State::Completed}});
+  return {{"snapshot", queue.snapshotId}, {"jobs", jobs},
+          {"completed", queue.completed()}, {"remaining", queue.remaining()}};
+}
+
+inline QJsonObject batchStatusJson()
+{
+  try
+  {
+    if(const auto queue = loadVerifiedBatchQueue()) return batchJson(*queue);
+    return {{"snapshot", QJsonValue::Null}, {"jobs", QJsonArray{}}, {"completed", 0}, {"remaining", 0}};
+  }
+  catch(const std::exception &error)
+  {
+    // Even a malformed checkpoint needs an identity for conditional discard.
+    const auto hash = BatchQueueStore::hashFile(BatchQueueStore::directory() + "/current.json");
+    return {{"snapshot", "damaged:" + hash}, {"recoveryError", QString::fromUtf8(error.what())},
+            {"jobs", QJsonArray{}}, {"completed", 0}, {"remaining", 0}};
+  }
+}
+
+inline void requireBatchSnapshot(const QJsonObject &request, const QString &snapshot)
+{
+  if(snapshot.isEmpty() || request["snapshot"].toString() != snapshot)
+    throw std::runtime_error{"Saved batch changed. Reload the batch before continuing."};
+}
+
 inline QJsonObject desktopControl(const QJsonObject &request, const std::function<void(QJsonObject)> &progress)
 {
   const auto operation=request["operation"].toString();
@@ -133,15 +166,6 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     const auto metadata = store.metadata(path);
     return {{"rating", metadata.rating}, {"labels", QJsonArray::fromStringList(metadata.labels)}};
   }
-  const auto batchJson = [](const BatchQueue &queue) {
-    QJsonArray jobs;
-    for(const auto &job : queue.jobs)
-      jobs.push_back(QJsonObject{{"source", job.source}, {"output", job.output},
-        {"state", static_cast<int>(job.state)}, {"message", job.message},
-        {"completed", job.state == BatchQueue::State::Completed}});
-    return QJsonObject{{"snapshot", queue.snapshotId}, {"jobs", jobs},
-                       {"completed", queue.completed()}, {"remaining", queue.remaining()}};
-  };
   std::unique_ptr<QLockFile> batchLock;
   if(operation.startsWith("batch_"))
   {
@@ -151,13 +175,13 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
   }
   if(operation == "batch_discard")
   {
+    requireBatchSnapshot(request, batchStatusJson()["snapshot"].toString());
     if(!QFile::remove(BatchQueueStore::directory() + "/current.json")
        && QFileInfo::exists(BatchQueueStore::directory() + "/current.json"))
       throw std::runtime_error{"Cannot discard damaged batch recovery file"};
     QFile::remove(batchModelPendingPath());
     BatchQueueStore::pruneSnapshots();
-    return QJsonObject{{"snapshot", QJsonValue::Null}, {"jobs", QJsonArray{}},
-                       {"completed", 0}, {"remaining", 0}};
+    return batchStatusJson();
   }
   if(operation == "batch_create")
   {
@@ -210,17 +234,12 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     if(!queue.temporary) BatchQueueStore::pruneSnapshots(queue.snapshotId);
     return batchJson(queue);
   }
-  if(operation == "batch_status")
-  {
-    const auto queue = loadVerifiedBatchQueue();
-    return queue ? batchJson(*queue) : QJsonObject{{"snapshot", QJsonValue::Null},
-                                                    {"jobs", QJsonArray{}},
-                                                    {"completed", 0}, {"remaining", 0}};
-  }
+  if(operation == "batch_status") return batchStatusJson();
   if(operation == "batch_retry")
   {
     auto queue = loadVerifiedBatchQueue();
     if(!queue) throw std::runtime_error{"No recoverable batch exists"};
+    requireBatchSnapshot(request, queue->snapshotId);
     for(auto &job : queue->jobs)
       if(job.state == BatchQueue::State::Failed || job.state == BatchQueue::State::Cancelled)
         job.state = BatchQueue::State::Pending;
@@ -231,6 +250,7 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
   {
     auto queue = loadVerifiedBatchQueue();
     if(!queue) throw std::runtime_error{"No recoverable batch exists"};
+    requireBatchSnapshot(request, queue->snapshotId);
     for(auto &job : queue->jobs)
       if(job.state == BatchQueue::State::Pending || job.state == BatchQueue::State::Running)
         job.state = BatchQueue::State::Cancelled;

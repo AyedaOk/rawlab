@@ -13,7 +13,9 @@ for (const damaged of [false, true]) test(`recovery survives Close and supports 
         if(op==='library_metadata') return {rating:0,labels:[]};
         if(op==='recipe_load') return {outcome:'missing',recipe:null};
         if(op==='preset_list') return {names:[]};
-        if(op==='batch_status' && damaged) throw Error('Damaged snapshot');
+        if(op==='batch_status' && damaged) return {snapshot:'damaged:abc',recoveryError:'Damaged snapshot',jobs:[],completed:0,remaining:0};
+        if(['batch_retry','batch_run','batch_discard'].includes(op) && args.request.snapshot !== (damaged?'damaged:abc':'saved'))
+          throw Error('Wrong snapshot');
         if(op==='batch_status'||op==='batch_retry'||op==='batch_run') return queue;
         if(op==='batch_discard') return {snapshot:null,jobs:[],completed:0,remaining:0};
       }
