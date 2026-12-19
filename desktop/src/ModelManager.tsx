@@ -66,10 +66,11 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
   const [file, setFile] = useState("");
   const [name, setName] = useState("");
   const [removal, setRemoval] = useState<{
-    task: typeof tasks[number]; id: string; name: string; sourceId?: string; origin?: string;
+    task: typeof tasks[number]; id: string; name: string; sourceId?: string; origin?: string; version?: string;
   } | null>(null);
 
   async function refresh() {
+    setRemoval(null);
     const settings = await control<Settings>({ operation: "settings" });
     setData(settings);
     applyModelSettings(settings);
@@ -117,8 +118,9 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
     setRuntimeDismissed(false);
   }
   async function removeModel(target: NonNullable<typeof removal>) {
-    await control({ operation: "model_remove", task: target.task.id, id: target.id });
     setRemoval(null);
+    await control({ operation: "model_remove", task: target.task.id, id: target.id,
+      ...(target.origin === "verified" ? { modelVersion: target.version } : {}) });
     const { field } = target.task;
     setDraft(current => {
       if (current[field] !== target.id) return current;
@@ -144,7 +146,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
       <div className="preferences-layout">
         <nav className="preferences-nav" aria-label="Preferences sections">
           {pages.map(({ name, icon: Icon }) => (
-            <button key={name} className="subtle" aria-current={name === page ? "page" : undefined} onClick={() => setPage(name)}>
+            <button key={name} className="subtle" aria-current={name === page ? "page" : undefined} onClick={() => { setRemoval(null); setPage(name); }}>
               <Icon size={16} aria-hidden="true" />{name}
             </button>
           ))}
@@ -214,7 +216,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
             <legend>Model manager</legend>
             <div className="segmented" role="group" aria-label="Model lists">
               {(["Installed", "Catalog"] as const).map(item => <button key={item} aria-pressed={tab === item}
-                className={tab === item ? "chosen" : ""} onClick={() => setTab(item)}>{item}</button>)}
+                className={tab === item ? "chosen" : ""} onClick={() => { setRemoval(null); setTab(item); }}>{item}</button>)}
             </div>
             {tab === "Installed" ? <>
               {values.modelDiskUsageBytes !== undefined && <p className="hint">

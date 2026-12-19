@@ -63,6 +63,13 @@ inline bool modelFilesAvailable(const auto &model, const QString &path, const QS
   });
 }
 
+inline QString firstAvailableModelId(const auto &models, auto location, const QString &task)
+{
+  for(const auto &model : models)
+    if(modelFilesAvailable(model, model.*location, task)) return model.id;
+  return {};
+}
+
 inline QString registeredCatalogVersion(const ApplicationSettingsData &settings, const ModelCatalogEntry &entry, bool requireFiles = false)
 {
   const auto find = [&](const auto &models, auto location) -> QString {

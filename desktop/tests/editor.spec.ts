@@ -163,12 +163,13 @@ test('local depth models offer removal from the list', async ({page}) => {
   ]);
 });
 
-test('model catalog updates the displayed release and reports download progress', async ({page}) => {
+test('model update clears a pending removal and invalidates the processed preview', async ({page}) => {
   await page.addInitScript(() => {
     let installed = false;
     const catalog = () => ({catalog:[{id:'example',task:'denoise',name:'Example model',version:'2.0',
       description:'A Bayer denoiser.',installed,installedVersion:installed?'2.0':'1.0',updateAvailable:!installed}]});
-    const models = {denoise:[],sharpen:[],provider:'cpu'};
+    const models = () => ({denoise:[{id:'hf:example',name:'Example model',origin:'verified',sourceId:'example',
+      version:installed?'2.0':'1.0',available:true}],sharpen:[],provider:'cpu',defaultDenoiseModelId:'hf:example'});
     const callbacks: ((event:any) => void)[] = [];
     Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{
       transformCallback:(callback:(event:any) => void) => callbacks.push(callback)-1,
@@ -177,12 +178,16 @@ test('model catalog updates the displayed release and reports download progress'
           (window as any).__modelProgress = callbacks[args.handler];
           return 1;
         }
-        if(command === 'processing_models') return {models};
+        if(command === 'processing_models') return {models:models()};
+        if(command === 'render_raw_preview' || command === 'process_raw') {
+          return {width:2,height:2,png:'',before:'',resultId:'preview-result',metadata:{}};
+        }
         if(command !== 'desktop_control') return null;
         switch(args.request.operation) {
-          case 'library_list': return {paths:[]};
+          case 'library_list': return {paths:['/photos/model-update.ARW']};
           case 'preset_list': return {names:[]};
-          case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
+          case 'recipe_load': return {outcome:'missing',recipe:null};
+          case 'settings': return {...models(),sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
           case 'catalog': return catalog();
           case 'model_download':
             if(args.request.id !== 'example' || args.request.modelVersion !== '2.0') throw new Error('Wrong model release');
@@ -195,8 +200,15 @@ test('model catalog updates the displayed release and reports download progress'
     }});
   });
   await page.goto('/');
+  await page.getByRole('button',{name:'Select model-update.ARW',exact:true}).dblclick();
+  const update = page.getByRole('button',{name:'Update',exact:true});
+  await expect(page.getByLabel('Denoise model')).toHaveValue('hf:example');
+  await update.click();
+  await expect(update).toHaveCount(0);
   await page.getByRole('button',{name:'Preferences',exact:true}).click();
   await page.getByRole('button',{name:'Model manager',exact:true}).click();
+  await page.getByRole('button',{name:'Remove',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Delete files'})).toBeVisible();
   await page.getByRole('button',{name:'Catalog',exact:true}).click();
   await page.getByRole('button',{name:'Refresh catalog'}).click();
   await expect(page.getByText('A Bayer denoiser.')).toBeVisible();
@@ -209,6 +221,10 @@ test('model catalog updates the displayed release and reports download progress'
   await page.evaluate(() => (window as any).__finishUpdate());
   await expect(progress).toHaveCount(0);
   await expect(page.getByText('2.0 · Installed',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Installed',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Delete files'})).toHaveCount(0);
+  await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
+  await expect(update).toBeVisible();
 });
 
 test('Preferences saves model defaults and keeps local model controls in the add form', async ({page}) => {

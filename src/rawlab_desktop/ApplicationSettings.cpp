@@ -1,4 +1,5 @@
 #include "ApplicationSettings.h"
+#include "ModelInventory.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -304,9 +305,9 @@ void ApplicationSettingsStore::registerInstalledModel(ApplicationSettingsData &d
         return;
       }
     const bool activeInstalled = std::any_of(data.depthModels.begin(), data.depthModels.end(),
-      [&](const auto &model) { return model.id == data.activeDepthModelId && QFileInfo{model.path}.isFile(); });
+      [&](const auto &model) { return model.id == data.activeDepthModelId && modelFilesAvailable(model, model.path, task); });
     data.depthModels.push_back({managedId, name, location, adapter, sourceId, version, origin});
-    if(!activeInstalled) data.activeDepthModelId = managedId;
+    if(!activeInstalled) data.activeDepthModelId = firstAvailableModelId(data.depthModels, &DepthModelDefinition::path, task);
     return;
   }
   if(task == QStringLiteral("mask"))
@@ -323,8 +324,10 @@ void ApplicationSettingsStore::registerInstalledModel(ApplicationSettingsData &d
         return;
       }
     }
+    const auto active = samModelById(data, data.activeSamModelId);
     data.samModels.push_back({managedId, name, location, adapter, sourceId, version, origin});
-    if(data.activeSamModelId.isEmpty()) data.activeSamModelId = managedId;
+    if(!modelFilesAvailable(active, active.folder, task))
+      data.activeSamModelId = firstAvailableModelId(data.samModels, &SamModelDefinition::folder, task);
     return;
   }
   if(task == QStringLiteral("denoise"))

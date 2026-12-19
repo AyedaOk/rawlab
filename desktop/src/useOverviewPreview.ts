@@ -287,7 +287,8 @@ export function useOverviewPreview({
           url: `data:image/png;base64,${preview.png}`,
           before: preview.before ? `data:image/png;base64,${preview.before}` : processed.before,
            key: recipeKey, high: quality, resultId: processed.resultId,
-           inferenceKey: processed.inferenceKey ?? processed.key,
+          inferenceKey: processed.inferenceKey ?? processed.key,
+          modelKey: processed.modelKey,
           sourceVersion: preview.sourceVersion ?? processed.sourceVersion,
         },
       } : item));

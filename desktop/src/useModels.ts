@@ -1,5 +1,8 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { configuredModels, control, type ModelCatalog } from "./desktop";
+import type { usePhotoPersistence } from "./usePhotoPersistence";
+
+type PreviewRecipe = ReturnType<ReturnType<typeof usePhotoPersistence>["recipeFor"]>;
 
 export const defaultDenoiseModel = { id: "hf:rawdenoise-okeinla-v1.1", name: "Okeinla 1.1" };
 export const automaticDenoiseModels = [
@@ -14,16 +17,34 @@ function hasDenoiseModel(catalog: ModelCatalog, id: string) {
 export function useModels() {
   const [catalog, setCatalog] = useState<ModelCatalog>({ denoise: [], sharpen: [], provider: "cpu" });
   const catalogRevision = useRef(0);
+  const latestCatalog = useRef(catalog);
+
+  const previewModelKey = useCallback((recipe: PreviewRecipe) => {
+    const { denoise, sharpen } = latestCatalog.current;
+    const enabled = recipe.layers.filter(layer => layer.enabled);
+    const identity = (model: ModelCatalog["denoise"][number] | undefined) =>
+      [model?.path, model?.version, model?.available];
+    return JSON.stringify([
+      ...[...new Set(enabled.map(layer => layer.modelId))].map(id => identity(denoise.find(model => model.id === id))),
+      recipe.outputKind === "linear-rgb" && enabled.some(layer => layer.sharpen === "AI")
+        ? identity(sharpen.find(model => model.id === recipe.sharpenModelId)) : null,
+    ]);
+  }, []);
+
+  function publishCatalog(models: ModelCatalog) {
+    latestCatalog.current = models;
+    setCatalog(models);
+  }
 
   function applyModelSettings(settings: ModelCatalog) {
     ++catalogRevision.current;
-    setCatalog(settings);
+    publishCatalog(settings);
   }
 
   async function refreshModels() {
     const revision = ++catalogRevision.current;
     const models = await configuredModels();
-    if (revision === catalogRevision.current) setCatalog(models);
+    if (revision === catalogRevision.current) publishCatalog(models);
     return models;
   }
 
@@ -62,6 +83,7 @@ export function useModels() {
       ?? catalog.sharpen.find((model) => model.available))?.id ?? "",
     refreshModels,
     applyModelSettings,
+    previewModelKey,
     ensureDenoiseModels,
   };
 }

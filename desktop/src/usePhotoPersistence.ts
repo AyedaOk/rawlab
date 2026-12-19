@@ -26,7 +26,7 @@ export type Layer = {
   showMask: boolean;
 };
 export type Photo = {
-  processed?: { url: string; before: string; key: string; inferenceKey?: string; high: boolean; resultId: string; sourceVersion?: string };
+  processed?: { url: string; before: string; key: string; inferenceKey?: string; modelKey: string; high: boolean; resultId: string; sourceVersion?: string };
   rawPath?: string;
   metadata?: RawPreview["metadata"];
   previewWidth?: number;

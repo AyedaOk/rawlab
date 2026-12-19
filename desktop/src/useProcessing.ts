@@ -21,6 +21,7 @@ type ProcessingOptions = Pick<
   batch: ReturnType<typeof useBatchExport>;
   preview: ReturnType<typeof useViewport>["preview"];
   ensureDenoiseModels: ReturnType<typeof useModels>["ensureDenoiseModels"];
+  previewModelKey: ReturnType<typeof useModels>["previewModelKey"];
   exportKind: "cfa" | "linear-rgb";
   quality: boolean;
   setProcessing: (busy: boolean) => void;
@@ -39,6 +40,7 @@ export function useProcessing({
   batch,
   preview,
   ensureDenoiseModels,
+  previewModelKey,
   exportKind,
   quality,
   setProcessing,
@@ -154,6 +156,7 @@ export function useProcessing({
         return;
       }
       setProgress(exporting ? "Exporting DNG…" : "Processing enabled layers…");
+      const modelKey = previewModelKey(recipe);
       const result = await processRaw(
         path,
         recipe,
@@ -166,6 +169,10 @@ export function useProcessing({
         setNotice(`DNG exported: ${result.output}`);
         if (externalSession?.mode === "single") await finishSavedExternal(0);
       } else {
+        if (modelKey !== previewModelKey(recipe)) {
+          setNotice("A model changed during processing. Update the preview again.");
+          return;
+        }
         // Match the worker's two-result limit, protecting a photo opened mid-request.
         const keepId = activeId.current === id ? lastProcessedId.current : activeId.current;
         lastProcessedId.current = id;
@@ -186,7 +193,8 @@ export function useProcessing({
                     url: `data:image/png;base64,${result.png}`,
                     before: `data:image/png;base64,${result.before}`,
                     key,
-                    inferenceKey: key,
+                   inferenceKey: key,
+                   modelKey,
                     high,
                     resultId: result.resultId ?? "",
                     sourceVersion: result.sourceVersion,

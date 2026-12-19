@@ -156,7 +156,12 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     if(operation=="model_remove")
     {
       const auto removeFiles = [&](const auto &model) {
-        if(model.id != id || model.origin != "verified") return;
+        if(model.id != id) return;
+        if((model.origin == "verified" || request.contains("modelVersion"))
+           && (!request["modelVersion"].isString() || request["modelVersion"].toString() != model.version
+               || model.origin != "verified"))
+          throw std::runtime_error{"The installed model changed. Refresh the model list and confirm removal again."};
+        if(model.origin != "verified") return;
         const auto safeComponent = [](const QString &value) {
           return !value.isEmpty() && value != "." && value != ".."
             && !value.contains('/') && !value.contains('\\');
@@ -182,8 +187,10 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
       settings.depthModels.removeIf([&](const auto &m){return task=="depth"&&m.id==id;});
       if(task=="denoise"&&settings.defaultDenoiseModelId==id)settings.defaultDenoiseModelId.clear();
       if(task=="sharpen"&&settings.defaultSharpenModelId==id)settings.defaultSharpenModelId.clear();
-      if(task=="depth"&&settings.activeDepthModelId==id)settings.activeDepthModelId=settings.depthModels.isEmpty()?QString{}:settings.depthModels.front().id;
-      if(task=="mask"&&settings.activeSamModelId==id)settings.activeSamModelId=settings.samModels.isEmpty()?QString{}:settings.samModels.front().id;
+      if(task=="depth"&&settings.activeDepthModelId==id)
+        settings.activeDepthModelId=firstAvailableModelId(settings.depthModels, &DepthModelDefinition::path, task);
+      if(task=="mask"&&settings.activeSamModelId==id)
+        settings.activeSamModelId=firstAvailableModelId(settings.samModels, &SamModelDefinition::folder, task);
     }
     else
     {

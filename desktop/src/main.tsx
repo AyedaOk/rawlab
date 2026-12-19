@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Aperture,
@@ -47,7 +47,7 @@ function App() {
   const [progress, setProgress] = useState("");
   const {
     catalog, defaultDenoiseAvailable, defaultDenoiseModelId,
-    defaultSharpenModelId, refreshModels, applyModelSettings, ensureDenoiseModels,
+    defaultSharpenModelId, refreshModels, applyModelSettings, ensureDenoiseModels, previewModelKey,
   } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [notice, setNotice] = useState(
@@ -69,6 +69,18 @@ function App() {
     recipeFor, recipeKey, recipeLoaded, restorePhotoRecipe, restoreBatchRecipes,
     schedulePreset, recipeError, setRecipeError, failedPersistenceKey, retrySave,
   } = persistence;
+  useLayoutEffect(() => {
+    setPhotos(items => {
+      let invalidated = false;
+      const next = items.map(item => {
+        const result = item.processed;
+        if (!result || result.modelKey === previewModelKey(JSON.parse(result.inferenceKey ?? result.key))) return item;
+        invalidated = true;
+        return { ...item, processed: undefined, dirty: true };
+      });
+      return invalidated ? next : items;
+    });
+  }, [catalog, setPhotos, previewModelKey]);
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     if (!isDesktop()) return;
@@ -161,7 +173,7 @@ function App() {
     processedCurrent, pendingChanges, updatingPreview, setAdjusting,
   } = preview;
   const { updateProcessing, cancel, canExport } = useProcessing({
-    photo, setPhotos, externalSession, persistence, batch, preview, ensureDenoiseModels,
+    photo, setPhotos, externalSession, persistence, batch, preview, ensureDenoiseModels, previewModelKey,
     exportKind, quality, setProcessing, setProgress, setNotice, reportModelDownload, showSettings, patchPhoto,
   });
   const dialog = useRef<HTMLDialogElement>(null);
