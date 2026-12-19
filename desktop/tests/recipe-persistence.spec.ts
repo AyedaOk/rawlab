@@ -5,6 +5,8 @@ test('restoration is per-photo and switching flushes the previous recipe', async
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
     const recipe = (model: string, blend: number) => ({sharpenModelId:model,highlights:true,layers:[{id:0,name:'Global',enabled:true,modelId:'denoise',blend,blendMode:'smart',sharpen:'AI',strength:30.000001907348633,marks:[],points:[]}]});
     const recipes: Record<string, unknown> = {'/photos/a.ARW':recipe('sharp-a',17),'/photos/b.ARW':recipe('sharp-b',29)};
+    const loads: string[] = [];
+    (window as any).__recipeLoads = loads;
     const saves: any[] = [];
     Object.assign(window, {isTauri:true,__recipeSaves:saves,__TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
       if(command==='external_session'||command==='supersede_previews') return null;
@@ -14,7 +16,7 @@ test('restoration is per-photo and switching flushes the previous recipe', async
         const request=args.request;
         if(request.operation==='library_list') return {paths:Object.keys(recipes)};
         if(request.operation==='preset_list') return {names:[]};
-        if(request.operation==='recipe_load') return {recipe:recipes[request.path]};
+        if(request.operation==='recipe_load') {loads.push(request.path);return {recipe:recipes[request.path]};}
         if(request.operation==='recipe_save') {saves.push(structuredClone(request));return {saved:true};}
         if(request.operation==='library_metadata'||request.operation==='library_metadata_save') return {rating:0,labels:[]};
       }
@@ -22,13 +24,17 @@ test('restoration is per-photo and switching flushes the previous recipe', async
     }}});
   });
   await page.goto('/');
+  const loads = () => page.evaluate(() => (window as any).__recipeLoads);
   await expect(page.getByRole('button',{name:'Select a.ARW',exact:true})).toBeVisible();
+  await expect(page.locator('.photo-card img[src^="data:image/png;base64,"]')).toHaveCount(2);
+  expect(await loads()).toEqual([]);
   await page.getByRole('button',{name:'Select a.ARW',exact:true}).dblclick();
   await page.getByRole('button',{name:'Linear RGB',exact:true}).click();
   await expect(page.getByLabel('Blend mode')).toHaveValue('smart');
   await expect(page.getByLabel('Denoise model')).toHaveValue('denoise');
   await expect(page.locator('output').filter({hasText:'30%'})).toHaveCount(1);
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-a');
+  expect(await loads()).toEqual(['/photos/a.ARW']);
   await page.getByRole('slider',{name:'Blend with denoised'}).fill('63');
   await page.getByRole('button',{name:'Edit b.ARW',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-b');
@@ -36,6 +42,8 @@ test('restoration is per-photo and switching flushes the previous recipe', async
   expect(await page.evaluate(() => (window as any).__recipeSaves.find((save:any)=>save.path==='/photos/a.ARW').recipe.layers[0].blend)).toBe(63);
   await page.getByRole('button',{name:'Edit a.ARW',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'AI sharpening model'})).toHaveValue('sharp-a');
+  await expect(page.getByRole('slider',{name:'Blend with denoised'})).toHaveValue('63');
+  expect(await loads()).toEqual(['/photos/a.ARW','/photos/b.ARW']);
 });
 
 test('failed recipe save remains blocked until Retry save is used', async ({page}) => {
@@ -356,8 +364,8 @@ test('an invalid stored recipe is never overwritten by automatic saving', async 
     }}});
   });
   await page.goto('/');
-  await expect(page.getByText(/Could not restore recipe for a.ARW:.*Malformed recipe JSON/)).toBeVisible();
   await page.getByRole('button',{name:'Select a.ARW',exact:true}).dblclick();
+  await expect(page.getByText(/Could not restore recipe for a.ARW:.*Malformed recipe JSON/)).toBeVisible();
   await expect(page.getByRole('slider',{name:'Blend with denoised'})).toBeDisabled();
   await page.waitForTimeout(900);
   expect(await page.evaluate(() => (window as any).__recipeSaves())).toBe(0);

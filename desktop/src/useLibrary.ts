@@ -94,7 +94,9 @@ export function useLibrary({
           }
           for (const photo of restored) {
             void restoreMetadata(photo, () => cancelled);
-            if (external?.recipeSource && photo === restored[0]) {
+            if (!external) {
+              thumbnails.current.add(photo.id);
+            } else if (external.recipeSource && photo === restored[0]) {
               await restoreExternalRecipe(photo, external.recipeSource, () => cancelled);
             } else await restorePhotoRecipe(photo, () => cancelled);
           }
