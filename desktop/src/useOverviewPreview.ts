@@ -58,6 +58,7 @@ export function useOverviewPreview({
   const [adjusting, setAdjusting] = useState(false);
   const sliderRelease = useRef(false);
   const draftQueue = useRef(Promise.resolve());
+  const pendingDraft = useRef<(() => Promise<void>) | null>(null);
   const dragGeneration = useRef(0);
   const rawPreviewCache = useRef(new Map<string, RawPreview>());
   const processedPreviewCache = useRef(new Map<string, RawPreview>());
@@ -72,6 +73,7 @@ export function useOverviewPreview({
     window.addEventListener("blur", finish);
     return () => {
       ++dragGeneration.current;
+      pendingDraft.current = null;
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", finish);
       window.removeEventListener("blur", finish);
@@ -203,10 +205,9 @@ export function useOverviewPreview({
     }
     const path = photo.rawPath;
     const processed = previewSource;
-    const detailRecipe = editingMask && correctedGeometry
+    const makeDetailRecipe = () => editingMask && correctedGeometry
       ? { ...recipeFor(photo, exportKind), chromaticAberration: false, lensCorrection: false }
       : recipeFor(photo, exportKind);
-    const renderDetail = prepareDetail(path, processed, detailRecipe);
     const released = sliderRelease.current && !adjusting;
     sliderRelease.current = adjusting;
     setFailedPreviewKey("");
@@ -216,17 +217,27 @@ export function useOverviewPreview({
       if (processed && (residual || !rendered)) {
         const generation = dragGeneration.current;
         clearDetail();
-        // Serialize drafts so a burst of input queues only the latest live recipe.
-        draftQueue.current = draftQueue.current.then(async () => {
+        // Keep one replaceable waiting draft while the worker is busy.
+        if (!pendingDraft.current) {
+          draftQueue.current = draftQueue.current.then(() => {
+            if (generation !== dragGeneration.current) return;
+            const run = pendingDraft.current;
+            pendingDraft.current = null;
+            return run?.();
+          }).catch(() => { /* The final CFA render handles errors on release. */ });
+        }
+        pendingDraft.current = async () => {
           if (!current()) return;
-          const draft = await recomposeRaw(path, detailRecipe, false, Math.min(1024, previewDimension), processed.resultId,
+          const draft = await recomposeRaw(path, makeDetailRecipe(), false, Math.min(1024, previewDimension), processed.resultId,
             residual ? residualSettings : undefined);
           if (generation !== dragGeneration.current) return;
           setDraftPreview({ identity: draftIdentity, recipe: recipeKey, url: `data:image/png;base64,${draft.png}` });
-        }).catch(() => { /* The final CFA render handles errors on release. */ });
+        };
       }
       return () => { cancelled = true; };
     }
+    const detailRecipe = makeDetailRecipe();
+    const renderDetail = prepareDetail(path, processed, detailRecipe);
     const refresh = async () => {
       await supersedePreviews();
       if (!current()) return;

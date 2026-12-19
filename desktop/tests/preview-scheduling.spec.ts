@@ -256,12 +256,19 @@ test('Normal sharpening starts automatically and keeps the detail tile during st
   await expect(page.locator('.main-photo')).toHaveAttribute('src',/#draft-/);
   expect((await requests())[0].args.previewSize).toBeLessThanOrEqual(1024);
   await expect(page.locator('.detail-tile')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__delayOverview());
+  await blend.fill('35');
+  await expect.poll(async () => (await requests()).length).toBe(2);
+  for (const value of ['40', '45', '60']) await blend.fill(value);
+  await page.evaluate(() => (window as any).__finishOverview());
+  await expect(page.locator('.main-photo')).toHaveAttribute('src', /#draft-60$/);
+  expect((await requests()).slice(1).map((call:any) => call.args.recipe.layers[0].blend)).toEqual([35, 60]);
   await page.mouse.up();
   await expect(status).toHaveCount(0);
   await expect(page.locator('.detail-tile')).toHaveCount(1);
-  expect((await requests()).slice(1)).toMatchObject([
+  expect((await requests()).slice(3)).toMatchObject([
     {command:'render_raw_detail',args:{highQuality:true}},
-    {command:'render_processed',args:{highQuality:true}},
+    {command:'render_processed',args:{highQuality:true,recipe:{layers:[{blend:60}]}}},
   ]);
   await reset();
   await blend.press('ArrowRight');
