@@ -56,6 +56,10 @@ const rawExtensions = [
   "srw",
   "raw",
 ];
+export function isRawPath(path: string) {
+  const dot = path.lastIndexOf(".");
+  return dot >= 0 && rawExtensions.includes(path.slice(dot + 1).toLowerCase());
+}
 
 export const isDesktop = () => isTauri();
 export const control = <T = Record<string, unknown>>(request: Record<string, unknown>) => invoke<T>('desktop_control', {request});
@@ -264,9 +268,7 @@ export async function chooseNativePreviews(
   let totalBytes = 0;
   const append = async (path: string, relative: string) => {
     const mime = formats[path.split(".").pop()?.toLowerCase() ?? ""];
-    const raw = rawExtensions.includes(
-      path.split(".").pop()?.toLowerCase() ?? "",
-    );
+    const raw = isRawPath(path);
     if ((!mime && !raw) || files.length + raws.length >= 500) {
       skipped++;
       return;

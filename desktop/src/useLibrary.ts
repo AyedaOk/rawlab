@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  addLibraryPaths, chooseNativePreviews, getExternalSession, isDesktop, listLibrary,
+  addLibraryPaths, chooseNativePreviews, getExternalSession, isDesktop, isRawPath, listLibrary,
   listPresets, removeLibraryPaths, renderRaw, type ExternalSession,
 } from "./desktop";
 import { initialLayer, usePhotoPersistence, type Photo } from "./usePhotoPersistence";
@@ -77,7 +77,7 @@ export function useLibrary({
         if (cancelled) return;
         setExternalSession(external);
         if (!external) recoverBatch();
-        const persisted = (external?.sources ?? libraryResult.paths).filter((path) => /\.(arw|cr2|cr3|dng|nef|nrw|orf|rw2|pef|raf|srw|raw)$/i.test(path));
+        const persisted = (external?.sources ?? libraryResult.paths).filter(isRawPath);
         const restored: Photo[] = [];
         for (const path of persisted) {
           const id = nextPhoto.current++;
