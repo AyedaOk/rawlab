@@ -3,6 +3,7 @@
 #include "PictureLibraryStore.h"
 #include "PictureRecipe.h"
 #include "ModelDownloader.h"
+#include "ModelInventory.h"
 #include "BatchQueueStore.h"
 #include "BatchModelSnapshot.h"
 #include "BatchRecipeSnapshot.h"
@@ -11,12 +12,14 @@
 #include <QJsonValue>
 #include <QEventLoop>
 #include <QLockFile>
+#include <QProcess>
 #include <QTimer>
 #include <QUuid>
 #include <QCryptographicHash>
 #include <algorithm>
 #include <functional>
 #include <stdexcept>
+#include <utility>
 
 inline QJsonObject batchJson(const BatchQueue &queue)
 {
@@ -78,17 +81,17 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     catch(const std::exception &e){runtimeError=QString::fromUtf8(e.what());}
     if(operation == "settings_probe")
       return {{"providers",providers},{"runtimeVersion",runtimeVersion},{"runtimeError",runtimeError}};
-    auto result=ProcessingSession::models();QJsonArray sam;
+    auto result=ProcessingSession::models(settings);QJsonArray sam;
     for(const auto &m : settings.samModels)
     {
-      const QDir folder{m.folder};
       sam.push_back(QJsonObject{{"id",m.id},{"name",m.name},{"folder",m.folder},{"sourceId",m.sourceId},
         {"version",m.version},{"origin",m.origin},
-        {"available",QFileInfo{folder.filePath("encoder.onnx")}.isFile() && QFileInfo{folder.filePath("decoder.onnx")}.isFile()}});
+        {"available",modelFilesAvailable(m,m.folder,"mask")}});
     }
     result["sam"]=sam;result["activeSamModelId"]=settings.activeSamModelId;result["providers"]=providers;
     result["runtimeLibrary"]=settings.onnxRuntimeLibrary;result["deviceId"]=settings.onnxDeviceId;result["runtimeError"]=runtimeError;
     result["runtimeVersion"]=runtimeVersion;
+    addModelInventory(result, settings);
     return result;
   }
   if(operation=="settings_save")
@@ -124,6 +127,29 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     saveDefault("defaultSharpenModelId", settings.defaultSharpenModelId, settings.sharpenModels);
     ApplicationSettingsStore{}.save(settings);return {{"saved",true}};
   }
+  if(operation == "model_open_folder")
+  {
+    const auto folder = configuredModelFolder(settings, request["task"].toString(), request["id"].toString());
+    if(folder.isEmpty()) throw std::runtime_error{"Model folder is missing"};
+    const auto launch = [](const QString &program, const QStringList &arguments) {
+      QProcess opener;
+      opener.setProgram(program);
+      opener.setArguments(arguments);
+      opener.setStandardOutputFile(QProcess::nullDevice());
+      opener.setStandardErrorFile(QProcess::nullDevice());
+      return opener.startDetached();
+    };
+#if defined(Q_OS_WIN)
+    const bool opened = launch(QDir{qEnvironmentVariable("SystemRoot")}.filePath("explorer.exe"),
+      {QDir::toNativeSeparators(folder)});
+#elif defined(Q_OS_MACOS)
+    const bool opened = launch("/usr/bin/open", {folder});
+#else
+    const bool opened = launch("xdg-open", {folder}) || launch("gio", {"open", folder});
+#endif
+    if(!opened) throw std::runtime_error{"Could not open the model folder"};
+    return {{"opened", true}};
+  }
   if(operation=="model_add" || operation=="model_remove")
   {
     const auto task=request["task"].toString(),id=request["id"].toString(),path=request["path"].toString(),name=request["name"].toString();
@@ -144,6 +170,7 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
           throw std::runtime_error{"Refusing to delete a linked model directory"};
         if(QFileInfo::exists(directory) && !QDir{directory}.removeRecursively())
           throw std::runtime_error{"Could not remove model files; registration was kept. Retry removal."};
+        settings.removedCatalogModelIds.insert(model.sourceId);
       };
       if(task=="denoise") for(const auto &model:settings.denoiseModels) removeFiles(model);
       if(task=="sharpen") for(const auto &model:settings.sharpenModels) removeFiles(model);
@@ -171,20 +198,53 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
   }
   if(operation=="catalog" || operation=="model_download")
   {
+    const QString selectedId = request["id"].toString(), selectedVersion = request["modelVersion"].toString();
+    if(operation == "model_download" && selectedId.isEmpty()) throw std::runtime_error{"Missing model ID"};
     if(QFileInfo::exists(request["cancelPath"].toString())) throw std::runtime_error{"Download cancelled"};
-    ModelDownloader downloader;QEventLoop loop;QJsonArray entries;QString error;
-    QObject::connect(&downloader,&ModelDownloader::catalogModelFound,&loop,[&](QString id,QString name,QString version,QString task,QString adapter,bool installed){entries.push_back(QJsonObject{{"id",id},{"name",name},{"version",version},{"task",task},{"adapter",adapter},{"installed",installed}});});
+    ModelDownloader downloader;QEventLoop loop;QString error;
+    QList<std::pair<ModelCatalogEntry, bool>> releases;
+    QObject::connect(&downloader, &ModelDownloader::catalogModelFound, &loop, [&](const ModelCatalogEntry &entry, bool onDisk) {
+      for(auto &release : releases)
+        if(release.first.id == entry.id && release.first.version == entry.version)
+        {
+          release = {entry, onDisk};
+          return;
+        }
+      releases.append(std::pair{entry, onDisk});
+    });
     bool installed = false;
-    QObject::connect(&downloader,&ModelDownloader::modelInstalled,&loop,[&](QString id,QString name,QString version,QString task,QString adapter,QString location){ApplicationSettingsStore::registerInstalledModel(settings,id,name,task,adapter,location,version);installed=true;});
+    QObject::connect(&downloader, &ModelDownloader::modelInstalled, &loop, [&](QString id, QString name, QString version, QString task, QString adapter, QString location) {
+      if(operation == "model_download" && (id != selectedId || (!selectedVersion.isEmpty() && version != selectedVersion)))
+        return;
+      ModelCatalogEntry entry;
+      entry.id = id;
+      entry.task = task;
+      entry.version = version;
+      const QString current = registeredCatalogVersion(settings, entry);
+      if(operation == "catalog")
+      {
+        if(!shouldDiscoverCatalogRelease(settings, entry)) return;
+      }
+      else if(!current.isEmpty() && current != version && !ModelCatalog::isNewerVersion(version, current))
+      {
+        error = "The catalog release is not newer than the registered model.";
+        return;
+      }
+      ApplicationSettingsStore::registerInstalledModel(settings, id, name, task, adapter, location, version);
+      if(operation == "model_download") settings.removedCatalogModelIds.remove(id);
+      installed = true;
+    });
     QObject::connect(&downloader,&ModelDownloader::progressChanged,&loop,[&](int percent){progress({{"progress",percent},{"total",100},{"stage","Downloading model"}});});
     QObject::connect(&downloader,&ModelDownloader::failed,&loop,[&](QString message){error=message;loop.quit();});
     QObject::connect(&downloader,&ModelDownloader::finished,&loop,&QEventLoop::quit);
     QTimer cancel;cancel.setInterval(100);QObject::connect(&cancel,&QTimer::timeout,&loop,[&]{if(QFileInfo::exists(request["cancelPath"].toString())){error="Download cancelled";downloader.cancel();loop.quit();}});cancel.start();
-    QTimer::singleShot(0,&downloader,[&]{if(operation=="catalog")downloader.refreshCatalog();else downloader.start({request["id"].toString()});});
+    QTimer::singleShot(0,&downloader,[&]{if(operation=="catalog")downloader.refreshCatalog();else downloader.start({selectedId}, selectedVersion);});
     loop.exec();
     if(installed) ApplicationSettingsStore{}.save(settings);
     if(!error.isEmpty())throw std::runtime_error{error.toStdString()};
-    return {{"catalog",entries}};
+    QJsonArray entries;
+    for(const auto &[entry, onDisk] : releases) entries.append(catalogModelJson(settings, entry, onDisk));
+    return {{"catalog", entries}, {"cached", downloader.usingCachedCatalog()}};
   }
   if(operation=="library_list" || operation=="library_add" || operation=="library_remove")
   {

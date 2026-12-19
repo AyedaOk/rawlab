@@ -17,8 +17,10 @@ int main(int argc, char **argv)
     ApplicationSettingsData configuration;
     configuration.depthModels.push_back({"small", "Small", "model.onnx", "depth-anything-v2-v1"});
     configuration.activeDepthModelId = "small";
+    configuration.removedCatalogModelIds.insert("removed-depth");
     ApplicationSettingsStore{}.save(configuration);
     require(ApplicationSettingsStore{}.load().activeDepthModelId == "small", "Active depth model was not restored");
+    require(ApplicationSettingsStore{}.load().removedCatalogModelIds.contains("removed-depth"), "Catalog removal was not retained");
     configuration.activeDepthModelId.clear();
     ApplicationSettingsStore{}.save(configuration);
     require(ApplicationSettingsStore{}.load().activeDepthModelId.isEmpty(), "Depth model None was not retained");

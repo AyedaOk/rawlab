@@ -460,7 +460,7 @@ pub async fn processing_models(
 #[tauri::command]
 pub async fn desktop_control(app: tauri::AppHandle, engine: tauri::State<'_,Engine>, request: serde_json::Value) -> Result<serde_json::Value,String> {
     let operation=request["operation"].as_str().ok_or("Missing operation")?;
-    if !["settings","settings_save","settings_probe","settings_test_gpu","model_add","model_remove","catalog","model_download","library_list","library_add","library_remove","library_metadata","library_metadata_save","preset_list","preset_load","preset_save","preset_delete","recipe_load","recipe_save","batch_create","batch_status","batch_retry","batch_cancel","batch_discard","batch_run"].contains(&operation) {return Err("Unsupported desktop operation".into());}
+    if !["settings","settings_save","settings_probe","settings_test_gpu","model_add","model_remove","model_open_folder","catalog","model_download","library_list","library_add","library_remove","library_metadata","library_metadata_save","preset_list","preset_load","preset_save","preset_delete","recipe_load","recipe_save","batch_create","batch_status","batch_retry","batch_cancel","batch_discard","batch_run"].contains(&operation) {return Err("Unsupported desktop operation".into());}
     if ["settings_save", "settings_probe", "settings_test_gpu"].contains(&operation) {
         validate_runtime_override(request.get("runtimeLibrary"), |file| app.fs_scope().is_allowed(file))?;
     }

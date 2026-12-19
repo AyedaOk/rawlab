@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Boxes, Cpu, SlidersHorizontal, X } from "lucide-react";
-import { cancelProcessing, control, type ModelCatalog } from "./desktop";
+import { cancelProcessing, control, type DownloadCatalog, type ModelCatalog, type ModelInventoryDetails } from "./desktop";
+import { defaultDenoiseModel } from "./useModels";
 
 type Runtime = {
   providers: { id: string; name: string }[];
@@ -9,12 +10,12 @@ type Runtime = {
 };
 type GpuTest = { provider: string; deviceId: number };
 type Settings = ModelCatalog & Runtime & {
-  sam: { id: string; name: string; folder: string; origin?: string; version?: string; available?: boolean }[];
+  sam: (ModelInventoryDetails & { id: string; name: string; folder: string; origin?: string; version?: string; available?: boolean })[];
+  modelDiskUsageBytes?: number;
   activeSamModelId: string;
   runtimeLibrary: string;
   deviceId: number;
 };
-type CatalogItem = { id: string; name: string; task: string; version?: string; installed: boolean };
 type Draft = Partial<Pick<Settings, "provider" | "deviceId" | "runtimeLibrary" | "activeSamModelId" |
   "activeDepthModelId" | "defaultDenoiseModelId" | "defaultSharpenModelId">>;
 
@@ -24,11 +25,22 @@ const pages = [
   { name: "Model manager", icon: Boxes },
 ] as const;
 const tasks = [
-  { id: "denoise", label: "Denoising" },
-  { id: "sharpen", label: "AI sharpening" },
-  { id: "mask", label: "Subject selection (SAM)" },
-  { id: "depth", label: "Depth estimation" },
-];
+  { id: "denoise", label: "Denoising", field: "defaultDenoiseModelId", selection: "default" },
+  { id: "sharpen", label: "AI sharpening", field: "defaultSharpenModelId", selection: "default" },
+  { id: "mask", label: "Subject selection (SAM)", field: "activeSamModelId", selection: "active" },
+  { id: "depth", label: "Depth estimation", field: "activeDepthModelId", selection: "active" },
+] as const;
+
+function formatBytes(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit++;
+  }
+  return `${size.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
 
 export default function ModelManager({ applyModelSettings, setSettingsBusy, close }: {
   applyModelSettings: (settings: ModelCatalog) => void;
@@ -42,7 +54,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
   const [probe, setProbe] = useState<Runtime | null>(null);
   const [gpuTest, setGpuTest] = useState<(GpuTest & { configuration: string }) | null>(null);
   const [runtimeDismissed, setRuntimeDismissed] = useState(false);
-  const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
+  const [catalog, setCatalog] = useState<DownloadCatalog | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState("");
@@ -53,7 +65,9 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
   const [adapter, setAdapter] = useState("rawnind-bayer-v1");
   const [file, setFile] = useState("");
   const [name, setName] = useState("");
-  const [removal, setRemoval] = useState<{ task: string; id: string; name: string } | null>(null);
+  const [removal, setRemoval] = useState<{
+    task: typeof tasks[number]; id: string; name: string; sourceId?: string; origin?: string;
+  } | null>(null);
 
   async function refresh() {
     const settings = await control<Settings>({ operation: "settings" });
@@ -93,7 +107,9 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
     { key: "activeSamModelId", label: "Active SAM model", models: data!.sam, fallback: "None" },
     { key: "activeDepthModelId", label: "Active depth model", models: data!.depth ?? [], fallback: "None" },
   ] as const;
-  const installed = data && [data.denoise, data.sharpen, data.sam, data.depth ?? []];
+  const installed = values && {
+    denoise: values.denoise, sharpen: values.sharpen, mask: values.sam, depth: values.depth ?? [],
+  };
 
   function changeRuntime(runtimeLibrary: string) {
     setDraft(current => ({ ...current, runtimeLibrary }));
@@ -101,17 +117,21 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
     setRuntimeDismissed(false);
   }
   async function removeModel(target: NonNullable<typeof removal>) {
-    await control({ operation: "model_remove", task: target.task, id: target.id });
+    await control({ operation: "model_remove", task: target.task.id, id: target.id });
     setRemoval(null);
-    const key = ["defaultDenoiseModelId", "defaultSharpenModelId", "activeSamModelId", "activeDepthModelId"] as const;
-    const field = key[tasks.findIndex(item => item.id === target.task)];
+    const { field } = target.task;
     setDraft(current => {
       if (current[field] !== target.id) return current;
       const next = { ...current };
       delete next[field];
       return next;
     });
-    setCatalog(items => items?.map(item => `hf:${item.id}` === target.id ? { ...item, installed: false } : item) ?? null);
+    if (target.origin === "verified") setCatalog(current => current && {
+      ...current,
+      catalog: current.catalog.map(item => item.task === target.task.id && item.id === target.sourceId
+        ? { ...item, installed: false, installedVersion: "", updateAvailable: false, olderVersion: false, versionOrderUnknown: false }
+        : item),
+    });
     await refresh();
   }
 
@@ -197,6 +217,9 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
                 className={tab === item ? "chosen" : ""} onClick={() => setTab(item)}>{item}</button>)}
             </div>
             {tab === "Installed" ? <>
+              {values.modelDiskUsageBytes !== undefined && <p className="hint">
+                Total disk usage (configured models): {formatBytes(values.modelDiskUsageBytes)}
+              </p>}
               <div className="preferences-actions"><button className="subtle" onClick={() => { setAdd(true); setFile(""); setName(""); }}>Add local model…</button></div>
               {add && <div className="preferences-grid local-model-form" role="group" aria-label="Add local model">
                 <label className="full-field"><span>Model type</span><select value={task} onChange={event => { setTask(event.target.value); setFile(""); setName(""); }}>
@@ -229,37 +252,84 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
                 <button className="subtle" onClick={() => void run("Removing model…", () => removeModel(removal))}>Delete files</button>
               </div>}
               <div role="group" aria-label="Configured models">
-                {tasks.map((item, index) => <section className="model-group" key={item.id}>
-                  <h3>{item.label}</h3>
-                  {!installed?.[index].length && <p className="empty-models">No models configured</p>}
-                  {installed?.[index].map(model => <div className="model-row" key={model.id}>
-                    <div><span title={"folder" in model ? model.folder : model.path}>{model.name}</span>
-                      <small>{model.origin === "verified" ? "Downloaded" : "Local"}{model.version ? ` · ${model.version}` : ""}{model.available === false ? " · Missing" : ""}</small>
-                    </div>
-                    <button className="subtle" onClick={() => {
-                      const target = { task: item.id, id: model.id, name: model.name };
-                      if (model.origin === "verified") setRemoval(target);
-                      else void run("Removing model…", () => removeModel(target));
-                    }}>{model.origin === "verified" ? "Remove" : "Remove from list"}</button>
-                  </div>)}
-                </section>)}
+                {tasks.map(item => {
+                  const models = installed?.[item.id] ?? [];
+                  const explicit = models.find(model => model.available !== false && model.id === values[item.field]);
+                  const fallback = item.id === "denoise" ? defaultDenoiseModel.id
+                    : item.id === "sharpen" ? models.find(model => model.available !== false)?.id : undefined;
+                  const effective = explicit?.id ?? fallback;
+                  return <section className="model-group" key={item.id}>
+                    <h3>{item.label}</h3>
+                    {!models.length && <p className="empty-models">No models configured</p>}
+                    {models.map(model => {
+                      const missing = model.available === false;
+                      const selected = !missing && model.id === effective;
+                      const release = model.version && model.version !== "local" ? model.version : "";
+                      const source = model.origin === "verified" ? "Downloaded" : model.origin === "default" ? "Configured" : "Local";
+                      const selectLabel = `Set as ${item.selection}`;
+                      return <div className="model-row" key={model.id}>
+                        <div>
+                          <span>{model.name}</span>
+                          <small>{[
+                            source, release, missing && "Missing", selected && (item.selection === "default" ? "Default" : "Active"),
+                            model.sizeBytes !== undefined && formatBytes(model.sizeBytes),
+                          ].filter(Boolean).join(" · ")}</small>
+                          <details className="model-details">
+                            <summary aria-label={`Model details for ${model.name}`}>Model details</summary>
+                            {model.description && <p>{model.description}</p>}
+                            {model.adapter && <p>Format: {model.adapter}</p>}
+                            {model.files?.map(entry => <p key={entry.path}>
+                              {entry.path} · {entry.sizeBytes === null ? "Missing" : formatBytes(entry.sizeBytes)}
+                            </p>)}
+                            {model.modelFolder && <button className="subtle" aria-label={`Open model folder for ${model.name}`}
+                              onClick={() => void run("Opening model folder…", async () => {
+                                await control({ operation: "model_open_folder", task: item.id, id: model.id });
+                              })}>Open model folder</button>}
+                          </details>
+                        </div>
+                        <div className="model-row-actions">
+                          {!missing && !selected && <button className="subtle" aria-label={`${selectLabel}: ${model.name}`}
+                            onClick={() => setDraft(current => ({ ...current, [item.field]: model.id }))}>{selectLabel}</button>}
+                          <button className="subtle" onClick={() => {
+                            const target = { task: item, ...model };
+                            if (model.origin === "verified") setRemoval(target);
+                            else void run("Removing model…", () => removeModel(target));
+                          }}>{model.origin === "verified" ? "Remove" : "Remove from list"}</button>
+                        </div>
+                      </div>;
+                    })}
+                  </section>;
+                })}
               </div>
             </> : <>
               <div className="preferences-actions"><button className="subtle" onClick={() => void run("Fetching catalog…", async () => {
-                setCatalog((await control<{ catalog: CatalogItem[] }>({ operation: "catalog" })).catalog);
+                setCatalog(await control<DownloadCatalog>({ operation: "catalog" }));
                 await refresh();
               }, true)}>Refresh catalog</button></div>
-              {!catalog?.length && <p className="hint">{catalog ? "No models found." : "Refresh the catalog to find downloadable models."}</p>}
+              {catalog?.cached && <p className="hint">Showing the last saved catalog.</p>}
+              {!catalog?.catalog.length && <p className="hint">{catalog ? "No models found." : "Refresh the catalog to find downloadable models."}</p>}
               {tasks.map(item => {
-                const models = catalog?.filter(model => model.task === item.id) ?? [];
+                const models = catalog?.catalog.filter(model => model.task === item.id) ?? [];
                 return models.length > 0 && <section className="model-group" key={item.id}>
                   <h3>{item.label}</h3>
-                  {models.map(model => <div className="model-row" key={model.id}><span>{model.name}{model.version && ` · ${model.version}`}</span>
-                    {model.installed ? <small>Installed</small> : <button className="subtle" onClick={() => void run(`Downloading ${model.name}…`, async () => {
-                      await control({ operation: "model_download", id: model.id });
-                      await refresh();
-                      setCatalog(items => items?.map(entry => entry.id === model.id ? { ...entry, installed: true } : entry) ?? null);
-                    }, true)}>Install</button>}
+                  {models.map(model => <div className="model-row" key={`${model.id}:${model.version}`}>
+                    <div>
+                      <span>{model.name}</span>
+                      <small>{[
+                        model.version, model.license,
+                        model.installed ? "Installed" : model.available === false ? "Unavailable" : "",
+                        model.updateAvailable && `Update available${model.installedVersion ? ` · ${model.installedVersion} installed` : ""}`,
+                        model.olderVersion && "Previous version",
+                        model.versionOrderUnknown && "Version order unknown",
+                      ].filter(Boolean).join(" · ")}</small>
+                      {model.description && <small>{model.description}</small>}
+                    </div>
+                    {!model.installed && model.available !== false && !model.olderVersion && !model.versionOrderUnknown &&
+                      <button className="subtle" aria-label={`${model.updateAvailable ? "Update" : "Install"} ${model.name}`}
+                        onClick={() => void run(`Downloading ${model.name}…`, async () => {
+                          setCatalog(await control<DownloadCatalog>({ operation: "model_download", id: model.id, modelVersion: model.version }));
+                          await refresh();
+                        }, true)}>{model.updateAvailable ? "Update" : "Install"}</button>}
                   </div>)}
                 </section>;
               })}
@@ -269,8 +339,8 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
       </div>
       <footer className="preferences-footer">
         <div className="preferences-status" role="status">
-          {busy || status || (Object.keys(draft).length ? "Unsaved changes" : "")}
-          {network && progress !== undefined && <progress aria-label="Model download progress" max={100} value={progress} />}
+          {busy || (Object.keys(draft).length ? "Unsaved changes" : status)}
+          {network && <progress aria-label="Model download progress" max={100} value={progress} />}
           {network && <button className="subtle" onClick={() => void cancelProcessing("models").catch(caught => setError(String(caught)))}>Cancel request</button>}
         </div>
         {Object.keys(draft).length > 0 && <button className="subtle" disabled={!!busy} onClick={() => {

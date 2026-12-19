@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { configuredModels, control, type ModelCatalog } from "./desktop";
 
 export const defaultDenoiseModel = { id: "hf:rawdenoise-okeinla-v1.1", name: "Okeinla 1.1" };
-const automaticDenoiseModels = [
+export const automaticDenoiseModels = [
   defaultDenoiseModel,
   { id: "hf:rawdenoise-okeinla", name: "Okeinla" },
 ];

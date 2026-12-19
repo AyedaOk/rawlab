@@ -6,6 +6,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
+#include <QVersionNumber>
 
 #include <cmath>
 #include <limits>
@@ -85,6 +87,7 @@ QList<ModelCatalogEntry> ModelCatalog::parseCatalog(const QByteArray &data, QStr
   }
 
   QList<ModelCatalogEntry> result;
+  QSet<QString> ids;
   for(const QJsonValue value : modelsValue.toArray())
   {
     if(!value.isObject())
@@ -110,6 +113,14 @@ QList<ModelCatalogEntry> ModelCatalog::parseCatalog(const QByteArray &data, QStr
       return {};
     }
     entry.available = object.value(QStringLiteral("available")).toBool();
+    entry.description = object.value(QStringLiteral("description")).toString();
+    entry.license = object.value(QStringLiteral("license")).toString();
+    if(ids.contains(entry.id))
+    {
+      setError(error, QStringLiteral("Catalog contains more than one release for model %1").arg(entry.id));
+      return {};
+    }
+    ids.insert(entry.id);
     result.push_back(entry);
   }
   return result;
@@ -121,6 +132,7 @@ ModelManifest ModelCatalog::parseManifest(const QByteArray &data, QString *error
   const QJsonObject root = parseRoot(data, error);
   if(root.isEmpty()) return {};
   ModelManifest result;
+  result.description = root.value(QStringLiteral("description")).toString();
   if(!readString(root, QStringLiteral("id"), result.id)
      || !readString(root, QStringLiteral("name"), result.name)
      || !readString(root, QStringLiteral("version"), result.version)
@@ -173,4 +185,13 @@ bool ModelCatalog::isSafeRelativePath(const QString &path)
   const QString clean = QDir::cleanPath(path);
   return clean == path && clean != QStringLiteral("..")
          && !clean.startsWith(QStringLiteral("../")) && clean != QStringLiteral(".");
+}
+
+bool ModelCatalog::isNewerVersion(const QString &candidate, const QString &installed)
+{
+  qsizetype candidateSuffix = 0, installedSuffix = 0;
+  const auto next = QVersionNumber::fromString(candidate, &candidateSuffix);
+  const auto current = QVersionNumber::fromString(installed, &installedSuffix);
+  return !next.isNull() && !current.isNull() && candidateSuffix == candidate.size()
+    && installedSuffix == installed.size() && QVersionNumber::compare(next.normalized(), current.normalized()) > 0;
 }

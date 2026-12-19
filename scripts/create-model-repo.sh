@@ -398,6 +398,7 @@ def catalog_entry(manifest: dict[str, object], target: Path) -> dict[str, object
     return {
         "id": manifest["id"],
         "name": manifest["name"],
+        "description": manifest["description"],
         "version": manifest["version"],
         "task": manifest["task"],
         "adapter": manifest["adapter"],

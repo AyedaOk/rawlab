@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QList>
+#include <QSet>
 #include <QString>
 
 struct DenoiseModelDefinition
@@ -51,6 +52,7 @@ struct ApplicationSettingsData
   QList<SharpenModelDefinition> sharpenModels;
   QList<DepthModelDefinition> depthModels;
   QString activeDepthModelId;
+  QSet<QString> removedCatalogModelIds;
 };
 
 class ApplicationSettingsStore

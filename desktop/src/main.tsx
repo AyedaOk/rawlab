@@ -26,7 +26,7 @@ import {
   deletePreset,
 } from "./desktop";
 import ModelManager from "./ModelManager";
-import { defaultDenoiseModel, useModels } from "./useModels";
+import { automaticDenoiseModels, defaultDenoiseModel, useModels } from "./useModels";
 import { useBatchExport } from "./useBatchExport";
 import { useProcessing } from "./useProcessing";
 import BatchDialog from "./BatchDialog";
@@ -45,7 +45,10 @@ function App() {
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("");
-  const { catalog, defaultDenoiseAvailable, defaultDenoiseModelId, defaultSharpenModelId, refreshModels, applyModelSettings, ensureDenoiseModels } = useModels();
+  const {
+    catalog, defaultDenoiseAvailable, defaultDenoiseModelId,
+    defaultSharpenModelId, refreshModels, applyModelSettings, ensureDenoiseModels,
+  } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
@@ -747,14 +750,15 @@ function App() {
                           {defaultDenoiseModel.name}{defaultDenoiseAvailable ? "" : " (download on Update or Export)"}
                         </option>
                         {active.modelId && active.modelId !== defaultDenoiseModel.id && !catalog.denoise.some((m) => m.id === active.modelId) && (
-                          <option value={active.modelId}>{active.modelId} (missing)</option>
+                          <option value={active.modelId} disabled>{active.modelId} (missing)</option>
                         )}
-                        {catalog.denoise.filter((m) => m.id !== defaultDenoiseModel.id).map((m) => (
-                          <option key={m.id} value={m.id}>
+                        {catalog.denoise.filter((m) => m.id !== defaultDenoiseModel.id).map((m) => {
+                          const onDemand = automaticDenoiseModels.some(model => model.id === m.id);
+                          return <option key={m.id} value={m.id} disabled={!m.available && !onDemand}>
                             {m.name}
-                            {m.available ? "" : " (missing)"}
-                          </option>
-                        ))}
+                            {m.available ? "" : onDemand ? " (download on Update or Export)" : " (missing)"}
+                          </option>;
+                        })}
                       </>
                     ) : (
                       <option value="demo">RawNIND · Bayer</option>
@@ -813,9 +817,9 @@ function App() {
                     >
                        <option value="">Select model</option>
                        {photo.sharpenModelId && !catalog.sharpen.some(model => model.id === photo.sharpenModelId) &&
-                         <option value={photo.sharpenModelId}>{photo.sharpenModelId} (missing)</option>}
+                         <option value={photo.sharpenModelId} disabled>{photo.sharpenModelId} (missing)</option>}
                       {catalog.sharpen.map((m) => (
-                        <option key={m.id} value={m.id}>
+                        <option key={m.id} value={m.id} disabled={!m.available}>
                           {m.name}
                           {m.available ? "" : " (missing)"}
                         </option>

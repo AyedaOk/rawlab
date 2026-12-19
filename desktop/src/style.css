@@ -328,6 +328,18 @@
 .model-row small {
   color: var(--muted);
 }
+.model-row > .model-row-actions {
+  flex: none;
+  justify-items: end;
+}
+.model-details {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.model-details summary {
+  cursor: pointer;
+  width: fit-content;
+}
 .preferences-header {
   display: flex;
   align-items: flex-start;

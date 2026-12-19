@@ -1,5 +1,6 @@
 #pragma once
 #include "ApplicationSettings.h"
+#include "ModelInventory.h"
 #include "ProcessingCache.h"
 #include "RecipeAdapter.h"
 #include "rawlab/raw/LibRawDecoder.h"
@@ -497,17 +498,16 @@ public:
       }
     return result;
   }
-  static QJsonObject models()
+  static QJsonObject models(const ApplicationSettingsData &settings = ApplicationSettingsStore{}.load())
   {
-    const auto settings = ApplicationSettingsStore{}.load();
     QJsonArray denoise, sharpen, depth;
-    const auto modelJson = [](const auto &m) {
+    const auto modelJson = [](const auto &m, const QString &task) {
       return QJsonObject{{"id", m.id}, {"name", m.name}, {"path", m.path}, {"origin", m.origin},
-        {"version", m.version}, {"available", QFileInfo{m.path}.isFile()}};
+        {"version", m.version}, {"available", modelFilesAvailable(m, m.path, task)}};
     };
-    for(const auto &m : settings.denoiseModels) denoise.push_back(modelJson(m));
-    for(const auto &m : settings.sharpenModels) sharpen.push_back(modelJson(m));
-    for(const auto &m : settings.depthModels) depth.push_back(modelJson(m));
+    for(const auto &m : settings.denoiseModels) denoise.push_back(modelJson(m, "denoise"));
+    for(const auto &m : settings.sharpenModels) sharpen.push_back(modelJson(m, "sharpen"));
+    for(const auto &m : settings.depthModels) depth.push_back(modelJson(m, "depth"));
     return {{"denoise", denoise}, {"sharpen", sharpen}, {"depth", depth},
       {"activeDepthModelId", settings.activeDepthModelId}, {"provider", settings.onnxProvider},
       {"defaultDenoiseModelId", settings.defaultDenoiseModelId},

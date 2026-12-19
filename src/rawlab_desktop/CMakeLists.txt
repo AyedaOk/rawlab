@@ -5,6 +5,7 @@ add_library(rawlab_desktop_support STATIC
   ModelCatalog.h
   ModelDownloader.cpp
   ModelDownloader.h
+  ModelInventory.h
   PictureLibraryStore.cpp
   PictureLibraryStore.h
   PictureRecipe.cpp

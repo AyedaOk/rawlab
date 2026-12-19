@@ -109,8 +109,9 @@ test('catalog refresh exposes an already downloaded depth model for selection', 
   await page.getByRole('button',{name:'Installed',exact:true}).click();
   await expect(configured.getByText('Depth Anything V2 Small',{exact:true})).toBeVisible();
   await expect(configured.getByRole('button',{name:'Remove',exact:true})).toBeVisible();
+  await configured.getByRole('button',{name:'Set as active: Depth Anything V2 Small'}).click();
   await page.getByRole('button',{name:'Active models',exact:true}).click();
-  await selector.selectOption('small');
+  await expect(selector).toHaveValue('small');
   await page.getByRole('button',{name:'Save changes'}).click();
   await expect(selector).toBeEnabled();
   await expect(selector).toHaveValue('small');
@@ -126,15 +127,18 @@ test('local depth models offer removal from the list', async ({page}) => {
   await page.addInitScript(() => {
     let removed = false;
     const models = () => ({denoise:[],sharpen:[],provider:'cpu',activeDepthModelId:removed?'':'local:depth',
-      depth:removed?[]:[{id:'local:depth',name:'Local depth',path:'/models/depth.onnx',origin:'manual',available:true}]});
-    Object.assign(window,{isTauri:true,__modelRemovals:[],__TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
+      depth:removed?[]:[{id:'local:depth',name:'Local depth',path:'/models/depth.onnx',origin:'manual',available:true,
+        modelFolder:'/models',sizeBytes:2048,files:[{path:'/models/depth.onnx',sizeBytes:2048}]}]});
+    Object.assign(window,{isTauri:true,__modelActions:[],__TAURI_INTERNALS__:{invoke:async(command:string,args:any)=>{
       if(command==='processing_models') return {models:models()};
       if(command==='desktop_control') {
         switch(args.request.operation) {
           case 'library_list': return {paths:[]};
           case 'preset_list': return {names:[]};
-          case 'settings': return {...models(),sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
-          case 'model_remove': (window as any).__modelRemovals.push(args.request); removed=true; return {saved:true};
+          case 'settings': return {...models(),sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:'',
+            modelDiskUsageBytes:removed?0:2048};
+          case 'model_open_folder': (window as any).__modelActions.push(args.request); return {opened:true};
+          case 'model_remove': (window as any).__modelActions.push(args.request); removed=true; return {saved:true};
         }
       }
       return null;
@@ -145,11 +149,66 @@ test('local depth models offer removal from the list', async ({page}) => {
   await page.getByRole('button',{name:'Model manager',exact:true}).click();
   const configured = page.getByRole('group',{name:'Configured models'});
   await expect(configured.getByRole('button',{name:'Forget',exact:true})).toHaveCount(0);
+  await expect(page.getByText(/2 KiB/).first()).toBeVisible();
+  await configured.getByLabel('Model details for Local depth').click();
+  await expect(configured.getByText('/models/depth.onnx · 2 KiB')).toBeVisible();
+  await configured.getByRole('button',{name:'Open model folder for Local depth'}).click();
   await configured.getByRole('button',{name:'Remove from list',exact:true}).click();
   await expect(configured.getByText('Local depth',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Active models',exact:true}).click();
   await expect(page.getByRole('combobox',{name:'Active depth model'})).toHaveValue('');
-  expect(await page.evaluate(() => (window as any).__modelRemovals)).toEqual([{operation:'model_remove',task:'depth',id:'local:depth'}]);
+  expect(await page.evaluate(() => (window as any).__modelActions)).toEqual([
+    {operation:'model_open_folder',task:'depth',id:'local:depth'},
+    {operation:'model_remove',task:'depth',id:'local:depth'},
+  ]);
+});
+
+test('model catalog updates the displayed release and reports download progress', async ({page}) => {
+  await page.addInitScript(() => {
+    let installed = false;
+    const catalog = () => ({catalog:[{id:'example',task:'denoise',name:'Example model',version:'2.0',
+      description:'A Bayer denoiser.',installed,installedVersion:installed?'2.0':'1.0',updateAvailable:!installed}]});
+    const models = {denoise:[],sharpen:[],provider:'cpu'};
+    const callbacks: ((event:any) => void)[] = [];
+    Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{
+      transformCallback:(callback:(event:any) => void) => callbacks.push(callback)-1,
+      invoke:async(command:string,args:any) => {
+        if(command === 'plugin:event|listen' && args.event === 'rawlab-model-progress') {
+          (window as any).__modelProgress = callbacks[args.handler];
+          return 1;
+        }
+        if(command === 'processing_models') return {models};
+        if(command !== 'desktop_control') return null;
+        switch(args.request.operation) {
+          case 'library_list': return {paths:[]};
+          case 'preset_list': return {names:[]};
+          case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
+          case 'catalog': return catalog();
+          case 'model_download':
+            if(args.request.id !== 'example' || args.request.modelVersion !== '2.0') throw new Error('Wrong model release');
+            await new Promise<void>(resolve => { (window as any).__finishUpdate = resolve; });
+            installed = true;
+            return catalog();
+          default: return null;
+        }
+      },
+    }});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  await page.getByRole('button',{name:'Model manager',exact:true}).click();
+  await page.getByRole('button',{name:'Catalog',exact:true}).click();
+  await page.getByRole('button',{name:'Refresh catalog'}).click();
+  await expect(page.getByText('A Bayer denoiser.')).toBeVisible();
+  await expect(page.getByText(/Update available · 1\.0 installed/)).toBeVisible();
+  await page.getByRole('button',{name:'Update Example model'}).click();
+  const progress = page.getByRole('progressbar',{name:'Model download progress'});
+  await expect(progress).not.toHaveAttribute('value');
+  await page.evaluate(() => (window as any).__modelProgress({payload:{progress:42}}));
+  await expect(progress).toHaveAttribute('value','42');
+  await page.evaluate(() => (window as any).__finishUpdate());
+  await expect(progress).toHaveCount(0);
+  await expect(page.getByText('2.0 · Installed',{exact:true})).toBeVisible();
 });
 
 test('Preferences saves model defaults and keeps local model controls in the add form', async ({page}) => {

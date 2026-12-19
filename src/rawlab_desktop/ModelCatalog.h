@@ -15,6 +15,8 @@ struct ModelCatalogEntry
   qint64 manifestSize = 0;
   QByteArray manifestSha256;
   bool available = false;
+  QString description;
+  QString license;
 };
 
 struct ModelFileEntry
@@ -32,6 +34,7 @@ struct ModelManifest
   QString task;
   QString adapter;
   QList<ModelFileEntry> files;
+  QString description;
 };
 
 class ModelCatalog
@@ -41,4 +44,5 @@ public:
   static ModelManifest parseManifest(const QByteArray &data, QString *error = nullptr);
   static bool verify(const QByteArray &data, qint64 expectedSize, const QByteArray &expectedSha256);
   static bool isSafeRelativePath(const QString &path);
+  static bool isNewerVersion(const QString &candidate, const QString &installed);
 };

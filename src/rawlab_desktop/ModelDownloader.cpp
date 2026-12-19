@@ -24,7 +24,7 @@ bool verifyFile(const QString &path, const ModelFileEntry &expected)
   return hash.result().toHex() == expected.sha256;
 }
 
-QString verifiedLocation(const QString &modelRoot, const ModelCatalogEntry &entry)
+QString verifiedLocation(const QString &modelRoot, const ModelCatalogEntry &entry, QString *description = nullptr)
 {
   const QString directory = QDir{modelRoot}.filePath(entry.id + QLatin1Char('/') + entry.version);
   QFile manifestFile{QDir{directory}.filePath(QStringLiteral("model.json"))};
@@ -39,6 +39,7 @@ QString verifiedLocation(const QString &modelRoot, const ModelCatalogEntry &entr
   {
     if(!verifyFile(QDir{directory}.filePath(file.name), file)) return {};
   }
+  if(description && !manifest.description.isEmpty()) *description = manifest.description;
   return entry.task == QStringLiteral("mask") ? directory
     : QDir{directory}.filePath(manifest.files.front().name);
 }
@@ -73,15 +74,18 @@ QString ModelDownloader::modelRoot() const { return modelRoot_; }
 
 bool ModelDownloader::isRunning() const { return reply_ || !stagingPath_.isEmpty(); }
 
-void ModelDownloader::start(const QStringList &selectedIds)
+void ModelDownloader::start(const QStringList &selectedIds, const QString &selectedVersion)
 {
   if(isRunning()) return;
   cancelled_ = false;
   catalogOnly_ = false;
+  usingCachedCatalog_ = false;
   selectedIds_ = selectedIds;
+  selectedVersion_ = selectedVersion;
   models_.clear();
   modelIndex_ = 0;
-  emit progressChanged(0);
+  completedDownloads_ = 0;
+  lastProgress_ = -1;
   fetchCatalog();
 }
 
@@ -90,10 +94,11 @@ void ModelDownloader::refreshCatalog()
   if(isRunning()) return;
   cancelled_ = false;
   catalogOnly_ = true;
+  usingCachedCatalog_ = false;
   selectedIds_.clear();
+  selectedVersion_.clear();
   models_.clear();
   modelIndex_ = 0;
-  emit progressChanged(0);
   fetchCatalog();
 }
 
@@ -103,6 +108,7 @@ bool ModelDownloader::loadCachedCatalog()
   if(!file.open(QIODevice::ReadOnly)) return false;
   QString error;
   if(!processCatalog(file.readAll(), &error)) return false;
+  usingCachedCatalog_ = true;
   return true;
 }
 
@@ -138,6 +144,13 @@ void ModelDownloader::fetchCatalog()
       emit finished();
       return;
     }
+    if(!selectedIds_.isEmpty() && std::none_of(models_.cbegin(), models_.cend(), [this](const auto &entry) {
+      return entry.available && selectedIds_.contains(entry.id)
+        && (selectedVersion_.isEmpty() || entry.version == selectedVersion_);
+    })) return fail(tr("This release is no longer available. Refresh the model catalog."));
+    downloadCount_ = 0;
+    for(qsizetype index = 0; index < models_.size(); ++index)
+      if(needsDownload(index)) ++downloadCount_;
     fetchNextManifest();
   });
 }
@@ -162,21 +175,28 @@ bool ModelDownloader::processCatalog(const QByteArray &data, QString *error)
   installed_.clear();
   for(const ModelCatalogEntry &entry : models_)
   {
-    const QString location = verifiedLocation(modelRoot_, entry);
+    auto details = entry;
+    const QString location = verifiedLocation(modelRoot_, entry, &details.description);
     installed_.append(!location.isEmpty());
-    emit catalogModelFound(entry.id, entry.name, entry.version, entry.task, entry.adapter, !location.isEmpty());
-    if(!location.isEmpty())
+    emit catalogModelFound(details, !location.isEmpty());
+    if(!location.isEmpty() && (catalogOnly_ || entry.available))
       emit modelInstalled(entry.id, entry.name, entry.version, entry.task, entry.adapter, location);
   }
   return true;
 }
 
+bool ModelDownloader::needsDownload(qsizetype index) const
+{
+  const auto &entry = models_[index];
+  return entry.available && !installed_[index]
+    && (selectedIds_.isEmpty() || selectedIds_.contains(entry.id))
+    && (selectedVersion_.isEmpty() || selectedVersion_ == entry.version);
+}
+
 void ModelDownloader::fetchNextManifest()
 {
   if(cancelled_) return;
-  while(modelIndex_ < models_.size()
-        && (!models_[modelIndex_].available || installed_[modelIndex_]
-            || (!selectedIds_.isEmpty() && !selectedIds_.contains(models_[modelIndex_].id))))
+  while(modelIndex_ < models_.size() && !needsDownload(modelIndex_))
   {
     ++modelIndex_;
   }
@@ -208,6 +228,9 @@ void ModelDownloader::fetchNextManifest()
       return fail(error.isEmpty() ? tr("Manifest does not match catalog for %1").arg(entry.name) : error);
     manifestBytes_ = bytes;
     fileIndex_ = 0;
+    modelBytes_ = 0;
+    completedModelBytes_ = 0;
+    for(const auto &file : manifest_.files) modelBytes_ += static_cast<double>(file.size);
     stagingPath_ = QDir{modelRoot_}.filePath(
       QStringLiteral(".install-%1-%2").arg(entry.id, QUuid::createUuid().toString(QUuid::Id128)));
     if(!QDir{}.mkpath(stagingPath_)) return fail(tr("Could not create model staging directory"));
@@ -287,10 +310,15 @@ void ModelDownloader::beginFileDownload(const QUrl &url, const QString &path,
     hash_.addData(bytes);
     bytesWritten_ += bytes.size();
   });
-  connect(reply_, &QNetworkReply::downloadProgress, this, [this](const qint64 received, const qint64 total) {
-    const int withinModel = total > 0 ? static_cast<int>((received * 100) / total) : 0;
-    const int count = std::max(1, static_cast<int>(models_.size()));
-    emit progressChanged(std::min(99, (modelIndex_ * 100 + withinModel) / count));
+  connect(reply_, &QNetworkReply::downloadProgress, this, [this, file](const qint64 received) {
+    if(modelBytes_ <= 0 || downloadCount_ <= 0) return;
+    const double bytes = completedModelBytes_ + static_cast<double>(std::clamp(received, qint64{0}, file.size));
+    const double progress = 100 * (static_cast<double>(completedDownloads_) + bytes / modelBytes_)
+      / static_cast<double>(downloadCount_);
+    const int percent = std::min(99, static_cast<int>(progress));
+    if(percent <= lastProgress_) return;
+    lastProgress_ = percent;
+    emit progressChanged(percent);
   });
   connect(reply_, &QNetworkReply::finished, this, [this, file] {
     QNetworkReply *completed = reply_;
@@ -313,6 +341,7 @@ void ModelDownloader::beginFileDownload(const QUrl &url, const QString &path,
     completed->deleteLater();
     if(output_.error() != QFileDevice::NoError || bytesWritten_ != file.size || hash_.result().toHex() != file.sha256)
       return fail(tr("File verification failed for %1").arg(file.name));
+    completedModelBytes_ += static_cast<double>(file.size);
     ++fileIndex_;
     fetchNextFile();
   });
@@ -346,7 +375,11 @@ void ModelDownloader::publishCurrentModel()
   installed_[modelIndex_] = true;
   const QString location = manifest_.task == QStringLiteral("mask") ? finalPath
     : QDir{finalPath}.filePath(manifest_.files.front().name);
+  auto details = entry;
+  if(!manifest_.description.isEmpty()) details.description = manifest_.description;
+  emit catalogModelFound(details, true);
   emit modelInstalled(entry.id, entry.name, entry.version, entry.task, entry.adapter, location);
+  ++completedDownloads_;
   ++modelIndex_;
   fetchNextManifest();
 }

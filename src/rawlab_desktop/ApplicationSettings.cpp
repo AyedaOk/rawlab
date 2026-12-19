@@ -86,6 +86,8 @@ ApplicationSettingsData ApplicationSettingsStore::load() const
   QSettings settings;
   ApplicationSettingsData data = defaults();
   data.onnxProvider = settings.value(QStringLiteral("ai/provider"), QStringLiteral("auto")).toString();
+  const auto removedModels = settings.value(QStringLiteral("ai/removedCatalogModels")).toStringList();
+  data.removedCatalogModelIds = QSet<QString>{removedModels.begin(), removedModels.end()};
   data.defaultDenoiseModelId = settings.value("ai/defaultDenoiseModel").toString();
   data.defaultSharpenModelId = settings.value("ai/defaultSharpenModel").toString();
   data.onnxDeviceId = std::max(0, settings.value(QStringLiteral("ai/deviceId"), 0).toInt());
@@ -198,6 +200,7 @@ void ApplicationSettingsStore::save(const ApplicationSettingsData &data) const
 {
   QSettings settings;
   settings.setValue(QStringLiteral("ai/provider"), data.onnxProvider);
+  settings.setValue(QStringLiteral("ai/removedCatalogModels"), data.removedCatalogModelIds.values());
   settings.setValue("ai/defaultDenoiseModel", data.defaultDenoiseModelId);
   settings.setValue("ai/defaultSharpenModel", data.defaultSharpenModelId);
   settings.setValue(QStringLiteral("ai/deviceId"), std::max(0, data.onnxDeviceId));

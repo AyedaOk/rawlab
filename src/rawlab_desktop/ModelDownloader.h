@@ -25,16 +25,16 @@ public:
 
   QString modelRoot() const;
   bool isRunning() const;
-  void start(const QStringList &selectedIds = {});
+  void start(const QStringList &selectedIds = {}, const QString &selectedVersion = {});
   void refreshCatalog();
   bool loadCachedCatalog();
+  bool usingCachedCatalog() const { return usingCachedCatalog_; }
   void cancel();
 
   static bool isInstalled(const QString &modelRoot, const ModelCatalogEntry &entry);
 
 signals:
-  void catalogModelFound(QString id, QString name, QString version, QString task,
-                         QString adapter, bool installed);
+  void catalogModelFound(const ModelCatalogEntry &entry, bool installed);
   void modelInstalled(QString id, QString name, QString version, QString task,
                       QString adapter, QString location);
   void statusChanged(QString status);
@@ -45,6 +45,7 @@ signals:
 private:
   void fetchCatalog();
   bool processCatalog(const QByteArray &data, QString *error);
+  bool needsDownload(qsizetype index) const;
   void fetchNextManifest();
   void fetchNextFile();
   void fetchBytes(const QUrl &url, const std::function<void(QByteArray)> &done);
@@ -61,7 +62,11 @@ private:
   QList<ModelCatalogEntry> models_;
   QList<bool> installed_;
   QStringList selectedIds_;
+  QString selectedVersion_;
   int modelIndex_ = 0;
+  qsizetype downloadCount_ = 0;
+  qsizetype completedDownloads_ = 0;
+  int lastProgress_ = -1;
   ModelManifest manifest_;
   QByteArray manifestBytes_;
   int fileIndex_ = 0;
@@ -69,6 +74,9 @@ private:
   QFile output_;
   QCryptographicHash hash_{QCryptographicHash::Sha256};
   qint64 bytesWritten_ = 0;
+  double modelBytes_ = 0;
+  double completedModelBytes_ = 0;
   bool cancelled_ = false;
   bool catalogOnly_ = false;
+  bool usingCachedCatalog_ = false;
 };

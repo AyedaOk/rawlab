@@ -134,14 +134,42 @@ export const cancelBatch = (snapshot: string) => batchControl({ operation: 'batc
 export const discardBatch = (snapshot: string) => batchControl({ operation: 'batch_discard', snapshot });
 export const cancelBatchProcessing = () => invoke("cancel_batch_processing");
 export const runBatch = (snapshot: string) => batchControl({ operation: 'batch_run', snapshot });
+export type ModelInventoryDetails = {
+  adapter?: string;
+  description?: string;
+  sourceId?: string;
+  modelFolder?: string;
+  sizeBytes?: number;
+  files?: { path: string; sizeBytes: number | null }[];
+};
+type ProcessingModel = ModelInventoryDetails & {
+  id: string; name: string; path?: string; origin?: string; version?: string; available: boolean;
+};
 export type ModelCatalog = {
   defaultDenoiseModelId?: string;
   defaultSharpenModelId?: string;
-  denoise: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
-  sharpen: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
-  depth?: { id: string; name: string; path?: string; origin?: string; version?: string; available: boolean }[];
+  denoise: ProcessingModel[];
+  sharpen: ProcessingModel[];
+  depth?: ProcessingModel[];
   activeDepthModelId?: string;
   provider: string;
+};
+export type DownloadCatalog = {
+  catalog: {
+    id: string;
+    name: string;
+    task: string;
+    version: string;
+    installed: boolean;
+    available: boolean;
+    description?: string;
+    license?: string;
+    installedVersion?: string;
+    updateAvailable?: boolean;
+    olderVersion?: boolean;
+    versionOrderUnknown?: boolean;
+  }[];
+  cached?: boolean;
 };
 export const configuredModels = async () =>
   (await invoke<{ models: ModelCatalog }>("processing_models")).models;
