@@ -49,6 +49,10 @@ export function useProcessing({
   patchPhoto,
 }: ProcessingOptions) {
   const { pendingExternalExit, finishSavedExternal, recipeFor, flushBeforeExport } = persistence;
+  const canExport = persistence.externalPendingExit || (
+    (!isDesktop() || !photo.rawPath || persistence.recipeLoaded) &&
+    (externalSession?.mode !== "single" || photo.rawPath === externalSession.sources[0])
+  );
   const { rawView, setRawError, previewDimension } = preview;
   const rawViewRef = useRef(rawView);
   rawViewRef.current = rawView;
@@ -94,9 +98,14 @@ export function useProcessing({
   async function updateProcessing(
     exporting = false,
     outputKind: "cfa" | "linear-rgb" = exportKind,
-    selectedPhoto: Photo = photo,
+    layers = photo.layers,
   ) {
-    const photo = selectedPhoto;
+    if (processingRequest.current || batch.batchBusy) return;
+    if (exporting && pendingExternalExit.current !== undefined) {
+      await finishSavedExternal(pendingExternalExit.current).catch((error) => setNotice(String(error)));
+      return;
+    }
+    if (exporting && !canExport) return;
     if (!isDesktop() || !photo.rawPath) {
       if (exporting) showSettings(true);
       else {
@@ -105,18 +114,14 @@ export function useProcessing({
       }
       return;
     }
-    if (processingRequest.current || batch.batchBusy) return;
-    if (exporting && pendingExternalExit.current !== undefined) {
-      await finishSavedExternal(pendingExternalExit.current).catch((error) => setNotice(String(error)));
-      return;
-    }
+    if (!persistence.recipeLoaded || persistence.externalPendingExit) return;
     processingRequest.current = true;
     preparationCancelled.current = false;
     editorOperation.current = "preparing";
     const externalBatch = exporting && externalSession?.mode === "batch";
     const id = photo.id,
       path = photo.rawPath,
-      recipe = recipeFor(photo, outputKind),
+      recipe = recipeFor({ ...photo, layers }, outputKind),
       key = JSON.stringify(recipe),
       high = quality;
     setProcessing(true);
@@ -203,5 +208,5 @@ export function useProcessing({
     }
   }
 
-  return { updateProcessing, cancel };
+  return { updateProcessing, cancel, canExport };
 }

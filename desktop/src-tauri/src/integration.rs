@@ -14,6 +14,17 @@ pub struct ExternalSession {
     request: Option<String>,
 }
 
+impl ExternalSession {
+    pub fn validate_export(&self, path: &str, destination: &str) -> Result<(), String> {
+        if self.mode != "single" || self.sources.first().map(String::as_str) != Some(path)
+            || self.output.as_deref() != Some(destination)
+        {
+            return Err("Export must match the Darktable input and output".into());
+        }
+        Ok(())
+    }
+}
+
 fn absolute_file(value: &str, label: &str) -> Result<String, String> {
     let path = PathBuf::from(value);
     if !path.is_absolute() || !path.is_file() {
@@ -128,6 +139,9 @@ mod tests {
         ]).unwrap().unwrap();
         assert_eq!(single.mode, "single");
         assert_eq!(single.output.as_deref(), Some(output.to_string_lossy().as_ref()));
+        single.validate_export(&input.to_string_lossy(), &output.to_string_lossy()).unwrap();
+        assert!(single.validate_export("other.raw", &output.to_string_lossy()).is_err());
+        assert!(single.validate_export(&input.to_string_lossy(), "other.dng").is_err());
 
         let request = directory.path().join("request");
         let line = format!("rawlab-batch-v1\n{}\t{}\n",

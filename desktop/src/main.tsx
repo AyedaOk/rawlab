@@ -20,7 +20,7 @@ import "./style.css";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   isDesktop,
-  type DepthMap,
+  type StoredRecipe,
   loadPreset,
   savePreset,
   deletePreset,
@@ -81,7 +81,7 @@ function App() {
       try {
         const loaded = await loadPreset(name);
         const recipe = loaded.recipe;
-        if (recipe && Array.isArray(recipe.layers)) shared.push({ name, layers: recipe.layers.map((layer) => ({ ...initialLayer(), ...(layer as Partial<Layer>) })), highlights: recipe.highlights !== false, sharpenModelId: recipe.sharpenModelId, depthMaps: recipe.depthMaps });
+        if (recipe && Array.isArray(recipe.layers)) shared.push({ ...recipe, name, layers: recipe.layers.map((layer) => ({ ...initialLayer(), ...(layer as Partial<Layer>) })), highlights: recipe.highlights !== false });
       } catch {
         // Keep the remaining presets available if one legacy entry is invalid.
       }
@@ -96,13 +96,10 @@ function App() {
   const externalLock = !!externalSession && (processing || externalPendingExit);
   const [settings, showSettings] = useState(false);
   const [presets, setPresets] = useState<
-    {
+    (Omit<StoredRecipe, "layers"> & {
       name: string;
       layers: Layer[];
-      highlights: boolean;
-      sharpenModelId?: string;
-      depthMaps?: Record<string, DepthMap>;
-    }[]
+    })[]
   >(() => {
     if (isDesktop()) return [];
     try {
@@ -141,7 +138,7 @@ function App() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
-  const presetPanel = useRef<HTMLDivElement>(null);
+  const presetPanel = useRef<HTMLFieldSetElement>(null);
   const presetRequest = useRef(0);
   const presetButton = useRef<HTMLButtonElement>(null);
   const filterPanel = useRef<HTMLDivElement>(null);
@@ -165,7 +162,7 @@ function App() {
     rawView, rawBusy, rawError, setRawError, refreshRaw, canRecomposePreview,
     processedCurrent, pendingChanges, updatingPreview, setAdjusting,
   } = preview;
-  const { updateProcessing, cancel } = useProcessing({
+  const { updateProcessing, cancel, canExport } = useProcessing({
     photo, setPhotos, externalSession, persistence, batch, preview, ensureDenoiseModels,
     exportKind, quality, setProcessing, setProgress, setNotice, reportModelDownload, showSettings, patchPhoto,
   });
@@ -179,7 +176,7 @@ function App() {
   useEffect(() => {
     presetRequest.current++;
     setPresetsOpen(false);
-  }, [currentId, library]);
+  }, [currentId, library, editLocked]);
   useEffect(() => {
     if (!presetsOpen) return;
     const dismiss = (event: PointerEvent) => {
@@ -230,7 +227,7 @@ function App() {
     });
     if (values.sharpen === "Normal" && isDesktop() && photo.rawPath
       && (!photo.processed || !canRecomposePreview(photo.processed))) {
-      void updateProcessing(false, exportKind, { ...photo, layers: nextLayers });
+      void updateProcessing(false, exportKind, nextLayers);
       return;
     }
   }
@@ -522,7 +519,7 @@ function App() {
                       <span className="pending-dot" />
                       {updatingPreview ? "Updating preview…" : <>
                         Changes pending
-                        <button onClick={() => void updateProcessing()}>
+                        <button disabled={editLocked} onClick={() => void updateProcessing()}>
                           <RotateCcw size={13} /> Update
                         </button>
                       </>}
@@ -631,7 +628,7 @@ function App() {
             <aside className="edit-panel" aria-label="Adjustments">
               <div className="edit-heading">
                 <h2>Adjustments</h2>
-                <div className="adjustment-actions" ref={presetPanel}>
+                <fieldset className="adjustment-actions edit-lock" ref={presetPanel} disabled={editLocked}>
                   <button
                     ref={presetButton}
                     className={`icon ${presetsOpen ? "active" : ""}`}
@@ -661,7 +658,7 @@ function App() {
                               onClick={() => {
                                 const request = ++presetRequest.current;
                                 const revision = persistence.recipeRevision(photo.id);
-                                const apply = (recipe: { layers: unknown[]; highlights?: boolean; sharpenModelId?: string; depthMaps?: Record<string, DepthMap> } | null) => {
+                                const apply = (recipe: StoredRecipe | null) => {
                                   if (request !== presetRequest.current || revision !== persistence.recipeRevision(photo.id)) return;
                                   const source = recipe && Array.isArray(recipe.layers) ? recipe : p;
                                   patchPhoto({
@@ -670,6 +667,8 @@ function App() {
                                       return { ...initialLayer(), id: index, ...storedLayer, marks: Array.isArray(storedLayer.marks) ? storedLayer.marks : [], points: Array.isArray(storedLayer.points) ? storedLayer.points : [] };
                                     }),
                                      highlights: source.highlights !== false,
+                                     chromaticAberration: source.chromaticAberration === true,
+                                     lensCorrection: source.lensCorrection === true,
                                      sharpenModelId: source.sharpenModelId,
                                      depthMaps: source.depthMaps,
                                      preset: p.name,
@@ -738,7 +737,7 @@ function App() {
                   >
                     <RotateCcw size={17} />
                   </IconButton>
-                </div>
+                </fieldset>
               </div>
               <div className="edit-scroll">
                 <fieldset className="edit-lock" disabled={editLocked}>
@@ -882,20 +881,20 @@ function App() {
                     <button
                       className={exportKind === "cfa" ? "chosen" : ""}
                       aria-pressed={exportKind === "cfa"}
-                      disabled={processing}
+                      disabled={processing || editLocked}
                       onClick={() => changeExportKind("cfa")}
                     >Raw</button>
                     <button
                       className={exportKind === "linear-rgb" ? "chosen" : ""}
                       aria-pressed={exportKind === "linear-rgb"}
-                      disabled={processing}
+                      disabled={processing || editLocked}
                       onClick={() => changeExportKind("linear-rgb")}
                     >Linear RGB</button>
                   </div>
                 </div>
                 <button
                   className="primary wide"
-                  disabled={rawBusy || batch.blocked}
+                  disabled={rawBusy || batch.blocked || !canExport}
                   onClick={() => externalSession ? void updateProcessing(true, exportKind) : selectedRawCount > 1 ? void exportSelectedBatch() : void updateProcessing(true, exportKind)}
                 >
                   <ArrowDownToLine size={16} /> {externalSession?.mode === "batch" ? `Export batch to Darktable (${externalSession.sources.length})` : externalSession ? "Export and return to Darktable" : selectedRawCount > 1 ? `Export selected (${selectedRawCount})` : "Export DNG"}
@@ -942,6 +941,8 @@ function App() {
                 layers: photo.layers.map((l) => ({ ...l })),
                 depthMaps: photo.depthMaps,
                 highlights: photo.highlights,
+                chromaticAberration: photo.chromaticAberration,
+                lensCorrection: photo.lensCorrection,
               };
               setPresets((ps) =>
                 ps.some((p) => p.name === name)
