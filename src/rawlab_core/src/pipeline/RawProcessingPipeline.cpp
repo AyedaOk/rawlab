@@ -344,13 +344,12 @@ raw::RawImage detail::runRawNindDenoiseTiles(
     }
   }
 
-  std::vector<float> output = source.samples();
-  for(std::size_t i = 0; i < output.size(); ++i)
+  for(std::size_t i = 0; i < accum.size(); ++i)
   {
-    if(weights[i] > 0.0f) output[i] = accum[i] / weights[i];
+    accum[i] = weights[i] > 0.0f ? accum[i] / weights[i] : source.samples()[i];
   }
 
-  return raw::RawImage{source.width(), source.height(), std::move(output), source.metadata()};
+  return raw::RawImage{source.width(), source.height(), std::move(accum), source.metadata()};
 }
 
 raw::RawImage RawProcessingPipeline::runRawNindDenoiseBlend(
@@ -362,9 +361,9 @@ raw::RawImage RawProcessingPipeline::runRawNindDenoiseBlend(
   raw::RawImage denoised = runRawNindDenoise(source, session, progress);
   if(options.preserveClippedHighlights)
   {
-    denoised = raw::preserveClippedHighlights(source, denoised);
+    denoised = raw::preserveClippedHighlights(source, std::move(denoised));
   }
-  return raw::blendWithOriginal(source, denoised, options.blend);
+  return raw::blendWithOriginal(source, std::move(denoised), options.blend);
 }
 
 raw::RawImage RawProcessingPipeline::runRawNindDenoiseMaskedBlend(
@@ -377,7 +376,7 @@ raw::RawImage RawProcessingPipeline::runRawNindDenoiseMaskedBlend(
   raw::RawImage denoised = runRawNindDenoise(source, session, progress);
   if(options.preserveClippedHighlights)
   {
-    denoised = raw::preserveClippedHighlights(source, denoised);
+    denoised = raw::preserveClippedHighlights(source, std::move(denoised));
   }
   return options.mapMaskToRaw
     ? blendWithMappedMask(source, denoised, mask, options.blend)

@@ -202,6 +202,7 @@ std::vector<float> RawForgeAdapter::demosaicToLinearRec2020(const rawlab::raw::R
     }
   }
 
+  std::vector<float>().swap(normalizedMosaic);
   std::vector<float> rec2020(3 * planeSize);
   for(int y = 0; y < height; ++y)
   {
@@ -309,7 +310,7 @@ rawlab::raw::RawImage RawForgeAdapter::run(const rawlab::raw::RawImage &source,
   const int width = workingSource.width();
   const int height = workingSource.height();
   const std::size_t planeSize = static_cast<std::size_t>(width) * height;
-  const std::vector<float> input = demosaicToLinearRec2020(workingSource);
+  std::vector<float> input = demosaicToLinearRec2020(workingSource);
   std::vector<float> output(3 * planeSize, 0.0f);
   std::vector<float> weights(planeSize, 0.0f);
   const std::vector<int> startsX = tileStarts(width);
@@ -356,6 +357,8 @@ rawlab::raw::RawImage RawForgeAdapter::run(const rawlab::raw::RawImage &source,
   for(std::size_t pixel = 0; pixel < planeSize; ++pixel)
     for(int channel = 0; channel < 3; ++channel)
       output[static_cast<std::size_t>(channel) * planeSize + pixel] /= weights[pixel];
+  std::vector<float>().swap(input);
+  std::vector<float>().swap(weights);
   const rawlab::raw::RawImage processedCrop = remosaicFromLinearRec2020(workingSource, output);
   std::vector<float> samples = source.samples();
   for(int y = 0; y < cropHeight; ++y)

@@ -27,7 +27,7 @@ std::vector<float> remosaicCamRgbToCfa(const RawImage &source,
                                        std::array<float, 3> wbNorm = { 1.0f, 1.0f, 1.0f });
 
 RawImage blendWithOriginal(const RawImage &original,
-                           const RawImage &processed,
+                           RawImage processed,
                            float processedAmount,
                            const RawImage *smartBase = nullptr);
 
@@ -35,7 +35,7 @@ RawImage blendWithOriginal(const RawImage &original,
 constexpr float smartCleanupAmount(float blend) { return blend * (2.0f - blend); }
 
 RawImage preserveClippedHighlights(const RawImage &original,
-                                   const RawImage &processed);
+                                   RawImage processed);
 
 RawImage smartBlendBase(const RawImage &original, const RawImage &denoised);
 

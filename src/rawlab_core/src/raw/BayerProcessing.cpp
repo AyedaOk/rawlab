@@ -194,7 +194,7 @@ std::vector<float> remosaicCamRgbToCfa(const RawImage &source,
 }
 
 RawImage blendWithOriginal(const RawImage &original,
-                           const RawImage &processed,
+                           RawImage processed,
                            const float processedAmount,
                            const RawImage *smartBase)
 {
@@ -208,34 +208,33 @@ RawImage blendWithOriginal(const RawImage &original,
   const float invAlpha = 1.0f - alpha;
   const float cleanup = smartCleanupAmount(alpha);
   const auto &source = original.samples();
-  const auto &target = processed.samples();
+  auto &samples = processed.samples();
   const float *smart = smartBase ? smartBase->samples().data() : nullptr;
-  std::vector<float> samples(source.size(), 0.0f);
   for(std::size_t i = 0; i < samples.size(); ++i)
   {
     const float base = smart ? (1.0f - cleanup) * source[i] + cleanup * smart[i] : source[i];
-    samples[i] = invAlpha * base + alpha * target[i];
+    samples[i] = invAlpha * base + alpha * samples[i];
   }
 
   return RawImage{original.width(), original.height(), std::move(samples), original.metadata()};
 }
 
 RawImage preserveClippedHighlights(const RawImage &original,
-                                   const RawImage &processed)
+                                   RawImage processed)
 {
   if(original.width() != processed.width() || original.height() != processed.height())
   {
     throw std::invalid_argument{"Cannot preserve clipped highlights for RawImage values with different dimensions"};
   }
 
-  std::vector<float> samples = processed.samples();
+  auto &samples = processed.samples();
   const float clippedThreshold = original.metadata().whiteLevel - 0.5f;
   for(std::size_t i = 0; i < samples.size(); ++i)
   {
     if(original.samples()[i] >= clippedThreshold) samples[i] = original.samples()[i];
   }
 
-  return RawImage{processed.width(), processed.height(), std::move(samples), processed.metadata()};
+  return processed;
 }
 
 }

@@ -229,9 +229,9 @@ class ProcessingSession
       previewCacheOrder_.push_back(key);
       return hit->second;
     }
-    auto preview = std::make_shared<rawlab::image::LinearRawPreview>(
-      rawlab::image::renderLinearRawPreview(highlightSource
-        ? rawlab::raw::preserveClippedHighlights(*highlightSource, image) : image, size, quality));
+    auto preview = std::make_shared<rawlab::image::LinearRawPreview>(highlightSource
+      ? rawlab::image::renderLinearRawPreview(rawlab::raw::preserveClippedHighlights(*highlightSource, image), size, quality)
+      : rawlab::image::renderLinearRawPreview(image, size, quality));
     cachePreview(key, preview);
     return preview;
   }
@@ -619,7 +619,11 @@ public:
     }
     else touchCache(key);
     const auto denoised = cache_.at(key);
-    auto processed = crop(denoised, rawRegion);
+    const auto ownedCrop = [&rawRegion](const auto &image) -> rawlab::raw::RawImage {
+      if(rawRegion.isNull()) return *image;
+      return std::move(*crop(image, rawRegion));
+    };
+    rawlab::raw::RawImage processed;
      QString mode = global["sharpen"].toString("Off");
      if(mode == "AI" && recipe["outputKind"].toString("cfa") != "linear-rgb") mode = "Off";
     const auto unit = [](QJsonValue v, double fallback) {
@@ -648,10 +652,13 @@ public:
         cacheImage(sharpenKey, std::make_shared<rawlab::raw::RawImage>(std::move(sharpened)), mode == "Normal");
       }
       else touchCache(sharpenKey);
-      processed = std::make_shared<rawlab::raw::RawImage>(rawlab::raw::blendWithOriginal(*processed, *crop(cache_.at(sharpenKey), rawRegion), unit(global["strength"], 30)));
+      processed = rawlab::raw::blendWithOriginal(*crop(denoised, rawRegion),
+        ownedCrop(cache_.at(sharpenKey)), unit(global["strength"], 30));
     }
-     if(stageProgress) stageProgress("Composing preview", 1, 1);
-     if(recipe["highlights"].toBool(true)) processed = std::make_shared<rawlab::raw::RawImage>(rawlab::raw::preserveClippedHighlights(*originalRegion, *processed));
+    else processed = ownedCrop(denoised);
+    if(stageProgress) stageProgress("Composing preview", 1, 1);
+    if(recipe["highlights"].toBool(true))
+      processed = rawlab::raw::preserveClippedHighlights(*originalRegion, std::move(processed));
     const float blend = unit(global["blend"], 100);
     const QString blendMode = global["blendMode"].toString("original");
     if(blendMode != "original" && blendMode != "smart") throw std::runtime_error{"Unknown blend mode"};
@@ -659,6 +666,6 @@ public:
     if(blendMode == "smart" && blend > 0 && blend < 1)
       base = crop(smartBase(key, *original, *denoised), rawRegion);
     return std::make_shared<rawlab::raw::RawImage>(
-      rawlab::raw::blendWithOriginal(*originalRegion, *processed, blend, base.get()));
+      rawlab::raw::blendWithOriginal(*originalRegion, std::move(processed), blend, base.get()));
   }
 };
