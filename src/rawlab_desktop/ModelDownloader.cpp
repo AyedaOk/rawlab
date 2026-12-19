@@ -24,6 +24,25 @@ bool verifyFile(const QString &path, const ModelFileEntry &expected)
   return hash.result().toHex() == expected.sha256;
 }
 
+QString verifiedLocation(const QString &modelRoot, const ModelCatalogEntry &entry)
+{
+  const QString directory = QDir{modelRoot}.filePath(entry.id + QLatin1Char('/') + entry.version);
+  QFile manifestFile{QDir{directory}.filePath(QStringLiteral("model.json"))};
+  if(!manifestFile.open(QIODevice::ReadOnly)) return {};
+  const QByteArray bytes = manifestFile.readAll();
+  if(!ModelCatalog::verify(bytes, entry.manifestSize, entry.manifestSha256)) return {};
+  QString error;
+  const ModelManifest manifest = ModelCatalog::parseManifest(bytes, &error);
+  if(!error.isEmpty() || manifest.id != entry.id || manifest.version != entry.version
+     || manifest.task != entry.task || manifest.adapter != entry.adapter) return {};
+  for(const ModelFileEntry &file : manifest.files)
+  {
+    if(!verifyFile(QDir{directory}.filePath(file.name), file)) return {};
+  }
+  return entry.task == QStringLiteral("mask") ? directory
+    : QDir{directory}.filePath(manifest.files.front().name);
+}
+
 } // namespace
 
 ModelDownloader::ModelDownloader(QObject *parent)
@@ -103,20 +122,7 @@ void ModelDownloader::cancel()
 
 bool ModelDownloader::isInstalled(const QString &modelRoot, const ModelCatalogEntry &entry)
 {
-  const QString directory = QDir{modelRoot}.filePath(entry.id + QLatin1Char('/') + entry.version);
-  QFile manifestFile{QDir{directory}.filePath(QStringLiteral("model.json"))};
-  if(!manifestFile.open(QIODevice::ReadOnly)) return false;
-  const QByteArray bytes = manifestFile.readAll();
-  if(!ModelCatalog::verify(bytes, entry.manifestSize, entry.manifestSha256)) return false;
-  QString error;
-  const ModelManifest manifest = ModelCatalog::parseManifest(bytes, &error);
-  if(!error.isEmpty() || manifest.id != entry.id || manifest.version != entry.version
-     || manifest.task != entry.task || manifest.adapter != entry.adapter) return false;
-  for(const ModelFileEntry &file : manifest.files)
-  {
-    if(!verifyFile(QDir{directory}.filePath(file.name), file)) return false;
-  }
-  return true;
+  return !verifiedLocation(modelRoot, entry).isEmpty();
 }
 
 void ModelDownloader::fetchCatalog()
@@ -153,24 +159,14 @@ bool ModelDownloader::processCatalog(const QByteArray &data, QString *error)
     if(error) *error = tr("Could not save the model catalog");
     return false;
   }
+  installed_.clear();
   for(const ModelCatalogEntry &entry : models_)
   {
-    const bool installed = isInstalled(modelRoot_, entry);
-    emit catalogModelFound(entry.id, entry.name, entry.version, entry.task, entry.adapter, installed);
-    if(installed)
-    {
-      const QString directory = QDir{modelRoot_}.filePath(entry.id + QLatin1Char('/') + entry.version);
-      QFile localManifest{QDir{directory}.filePath(QStringLiteral("model.json"))};
-      if(!localManifest.open(QIODevice::ReadOnly)) continue;
-      QString manifestError;
-      const ModelManifest manifest = ModelCatalog::parseManifest(localManifest.readAll(), &manifestError);
-      if(manifestError.isEmpty())
-      {
-        const QString location = entry.task == QStringLiteral("mask") ? directory
-          : QDir{directory}.filePath(manifest.files.front().name);
-        emit modelInstalled(entry.id, entry.name, entry.version, entry.task, entry.adapter, location);
-      }
-    }
+    const QString location = verifiedLocation(modelRoot_, entry);
+    installed_.append(!location.isEmpty());
+    emit catalogModelFound(entry.id, entry.name, entry.version, entry.task, entry.adapter, !location.isEmpty());
+    if(!location.isEmpty())
+      emit modelInstalled(entry.id, entry.name, entry.version, entry.task, entry.adapter, location);
   }
   return true;
 }
@@ -179,21 +175,21 @@ void ModelDownloader::fetchNextManifest()
 {
   if(cancelled_) return;
   while(modelIndex_ < models_.size()
-        && (!models_[modelIndex_].available || isInstalled(modelRoot_, models_[modelIndex_])
+        && (!models_[modelIndex_].available || installed_[modelIndex_]
             || (!selectedIds_.isEmpty() && !selectedIds_.contains(models_[modelIndex_].id))))
   {
     ++modelIndex_;
   }
   if(modelIndex_ >= models_.size())
   {
-    const int installedCount = static_cast<int>(std::count_if(
-      models_.cbegin(), models_.cend(), [this](const ModelCatalogEntry &model) {
-        return model.available && isInstalled(modelRoot_, model);
-      }));
-    const int availableCount = static_cast<int>(std::count_if(
-      models_.cbegin(), models_.cend(), [](const ModelCatalogEntry &model) {
-        return model.available;
-      }));
+    int installedCount = 0;
+    int availableCount = 0;
+    for(qsizetype i = 0; i < models_.size(); ++i)
+    {
+      if(!models_[i].available) continue;
+      ++availableCount;
+      if(installed_[i]) ++installedCount;
+    }
     emit progressChanged(100);
     emit statusChanged(tr("Model download complete: %1 installed, %2 not installed")
                        .arg(installedCount).arg(availableCount - installedCount));
@@ -315,7 +311,7 @@ void ModelDownloader::beginFileDownload(const QUrl &url, const QString &path,
       return fail(tr("Download failed: %1").arg(message));
     }
     completed->deleteLater();
-    if(bytesWritten_ != file.size || hash_.result().toHex() != file.sha256)
+    if(output_.error() != QFileDevice::NoError || bytesWritten_ != file.size || hash_.result().toHex() != file.sha256)
       return fail(tr("File verification failed for %1").arg(file.name));
     ++fileIndex_;
     fetchNextFile();
@@ -347,6 +343,7 @@ void ModelDownloader::publishCurrentModel()
   }
   stagingPath_.clear();
   if(movedOld) QDir{backupPath}.removeRecursively();
+  installed_[modelIndex_] = true;
   const QString location = manifest_.task == QStringLiteral("mask") ? finalPath
     : QDir{finalPath}.filePath(manifest_.files.front().name);
   emit modelInstalled(entry.id, entry.name, entry.version, entry.task, entry.adapter, location);

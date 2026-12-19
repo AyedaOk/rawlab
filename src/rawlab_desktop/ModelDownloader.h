@@ -59,6 +59,7 @@ private:
   QString modelRoot_;
   QUrl repositoryUrl_;
   QList<ModelCatalogEntry> models_;
+  QList<bool> installed_;
   QStringList selectedIds_;
   int modelIndex_ = 0;
   ModelManifest manifest_;

@@ -100,6 +100,33 @@ int main(int argc, char **argv)
   loop.exec();
   if(!failure.isEmpty() || installed != 1 || !ModelDownloader::isInstalled(installRoot, parsed.front())) return 1;
 
+  const QString localModel = QDir{installRoot}.filePath(QStringLiteral("test-model/1.0/model.onnx"));
+  const QString remoteModel = QFileInfo{manifestPath}.dir().filePath(QStringLiteral("model.onnx"));
+  const QByteArray corrupt(modelBytes.size(), 'x');
+  QString status;
+  QObject::connect(&downloader, &ModelDownloader::statusChanged, &loop,
+                   [&](const QString &message) { status = message; });
+  // A change after catalog verification must be detected on the next operation.
+  const auto change = QObject::connect(&downloader, &ModelDownloader::catalogModelFound, &loop,
+                                      [&] { writeFile(localModel, corrupt); });
+  downloader.start();
+  loop.exec();
+  QObject::disconnect(change);
+  if(!failure.isEmpty() || installed != 2 || ModelDownloader::isInstalled(installRoot, parsed.front())
+     || !status.endsWith(QStringLiteral("1 installed, 0 not installed"))) return 1;
+
+  if(!writeFile(remoteModel, corrupt)) return 1;
+  downloader.start();
+  loop.exec();
+  if(!failure.contains(QStringLiteral("File verification failed")) || installed != 2) return 1;
+
+  failure.clear();
+  if(!writeFile(remoteModel, modelBytes)) return 1;
+  downloader.start();
+  loop.exec();
+  if(!failure.isEmpty() || installed != 3 || !ModelDownloader::isInstalled(installRoot, parsed.front())
+     || !status.endsWith(QStringLiteral("1 installed, 0 not installed"))) return 1;
+
   QTcpServer stalled;
   if(!stalled.listen(QHostAddress::LocalHost)) return 1;
   const QUrl stalledUrl{QStringLiteral("http://127.0.0.1:%1/").arg(stalled.serverPort())};
@@ -120,7 +147,7 @@ int main(int argc, char **argv)
                                     QStringLiteral("/manual.onnx")});
   ApplicationSettingsStore::registerInstalledModel(settings, QStringLiteral("test-model"),
     QStringLiteral("Test Model"), QStringLiteral("denoise"), QStringLiteral("rawnind-bayer-v1"),
-    QDir{installRoot}.filePath(QStringLiteral("test-model/1.0/model.onnx")));
+    localModel);
   if(settings.denoiseModels.size() != 2 || settings.denoiseModels.front().id != QStringLiteral("manual")
      || settings.denoiseModels.back().sourceId != QStringLiteral("test-model")) return 1;
   ApplicationSettingsStore::registerInstalledModel(settings, QStringLiteral("test-model"),
