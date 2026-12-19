@@ -1,5 +1,47 @@
 import { test, expect } from '@playwright/test';
 
+test('Preferences shows Okeinla 1.1 once and lists it first in Model manager', async ({page}) => {
+  const id = 'hf:rawdenoise-okeinla-v1.1';
+  await page.addInitScript((id) => {
+    let installed = false;
+    const other = {id:'hf:other',name:'Other denoiser',available:true};
+    const okeinla = {id,name:'Okeinla 1.1',available:true};
+    const models = () => ({denoise:installed ? [other,okeinla] : [other],sharpen:[],provider:'cpu',
+      defaultDenoiseModelId:installed ? id : ''});
+    Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
+      if(command === 'processing_models') return {models:models()};
+      if(command !== 'desktop_control') return null;
+      switch(args.request.operation) {
+        case 'library_list': return {paths:[]};
+        case 'preset_list': return {names:[]};
+        case 'settings': return {...models(),sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,
+          providers:[],runtimeError:''};
+        case 'catalog':
+          installed = true;
+          return {catalog:[other,okeinla].map(model => ({...model,id:model.id.slice(3),task:'denoise',installed:true}))};
+      }
+    }}});
+  }, id);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  const activeModels = page.getByRole('button',{name:'Active models',exact:true});
+  await activeModels.click();
+  const denoiser = page.getByLabel('Default denoise model');
+  await expect(denoiser.locator('option')).toHaveText(['Okeinla 1.1 (download on demand)','Other denoiser']);
+  await expect(denoiser).toHaveValue('');
+
+  await page.getByRole('button',{name:'Browse available models'}).click();
+  await page.getByRole('button',{name:'Refresh catalog'}).click();
+  const denoiseRows = page.locator('.model-group').filter({has:page.getByRole('heading',{name:'Denoising',exact:true})})
+    .locator('.model-row span');
+  await expect(denoiseRows).toHaveText(['Okeinla 1.1','Other denoiser']);
+  await page.getByRole('button',{name:'Installed',exact:true}).click();
+  await expect(denoiseRows).toHaveText(['Okeinla 1.1','Other denoiser']);
+  await activeModels.click();
+  await expect(denoiser.locator('option')).toHaveText(['Okeinla 1.1','Other denoiser']);
+  await expect(denoiser).toHaveValue(id);
+});
+
 test('Linear RGB DNG compression uses the saved preference', async ({page}) => {
   await page.addInitScript(() => {
     let linearDngJpegXl = false;

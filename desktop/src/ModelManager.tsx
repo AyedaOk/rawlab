@@ -31,6 +31,11 @@ const tasks = [
   { id: "mask", label: "Subject selection (SAM)", field: "activeSamModelId", selection: "active" },
   { id: "depth", label: "Depth estimation", field: "activeDepthModelId", selection: "active" },
 ] as const;
+const defaultCatalogDenoiserId = defaultDenoiseModel.id.slice("hf:".length);
+
+function withModelFirst<T extends { id: string }>(models: T[], id: string) {
+  return [...models].sort((a, b) => Number(b.id === id) - Number(a.id === id));
+}
 
 function formatBytes(bytes: number) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -103,14 +108,17 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
   const runtime = probe ?? (draft.runtimeLibrary === undefined ? data : null);
   const gpuProviders = runtime?.providers.filter(item => ["cuda", "tensorrt", "rocm"].includes(item.id));
   const gpuConfiguration = JSON.stringify([values?.runtimeLibrary, values?.provider, values?.deviceId]);
+  const defaultDenoiserInstalled = data?.denoise.some(model => model.id === defaultDenoiseModel.id && model.available !== false);
   const selectedModels = values && [
-    { key: "defaultDenoiseModelId", label: "Default denoise model", models: data!.denoise, fallback: "Okeinla 1.1 (download on demand)" },
+    { key: "defaultDenoiseModelId", label: "Default denoise model",
+      models: values.denoise.filter(model => model.id !== defaultDenoiseModel.id),
+      fallback: defaultDenoiseModel.name + (defaultDenoiserInstalled ? "" : " (download on demand)") },
     { key: "defaultSharpenModelId", label: "Default AI sharpening model", models: data!.sharpen, fallback: "First available model" },
     { key: "activeSamModelId", label: "Active SAM model", models: data!.sam, fallback: "None" },
     { key: "activeDepthModelId", label: "Active depth model", models: data!.depth ?? [], fallback: "None" },
   ] as const;
   const installed = values && {
-    denoise: values.denoise, sharpen: values.sharpen, mask: values.sam, depth: values.depth ?? [],
+    sharpen: values.sharpen, mask: values.sam, depth: values.depth ?? [],
   };
 
   function changeRuntime(runtimeLibrary: string) {
@@ -196,6 +204,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
               <button className="icon" aria-label="Dismiss runtime error" onClick={() => setRuntimeDismissed(true)}><X size={14} /></button>
             </div>}
             <p className="hint">Changing the runtime library takes effect after restarting RawLab. Provider detection does not test GPU inference.</p>
+            <hr className="preferences-divider" />
             <div className="preferences-grid">
               <label className="full-field"><span>Linear RGB DNG compression</span>
                 <select value={values.linearDngJpegXl ? "jxl" : "jpeg"}
@@ -211,15 +220,17 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
             <legend>Active models</legend>
             <p className="hint">Denoise and sharpening defaults apply when a recipe has no model selected. SAM and depth selections apply to new masks.</p>
             <div className="preferences-grid">
-              {selectedModels?.map(({ key, label, models, fallback }) => (
-                <label className="full-field" key={key}><span>{label}</span>
-                  <select value={values[key] ?? ""} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
-                    <option value="">{fallback}</option>
-                    {values[key] && !models.some(model => model.id === values[key]) && <option value={values[key]} disabled>{values[key]} (missing)</option>}
+              {selectedModels?.map(({ key, label, models, fallback }) => {
+                const selected = values[key] ?? "";
+                const fallbackValue = key === "defaultDenoiseModelId" && selected === defaultDenoiseModel.id ? selected : "";
+                return <label className="full-field" key={key}><span>{label}</span>
+                  <select value={selected} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
+                    <option value={fallbackValue}>{fallback}</option>
+                    {selected !== fallbackValue && !models.some(model => model.id === selected) && <option value={selected} disabled>{selected} (missing)</option>}
                     {models.map(model => <option key={model.id} value={model.id} disabled={model.available === false}>{model.name}{model.available === false ? " (missing)" : ""}</option>)}
                   </select>
-                </label>
-              ))}
+                </label>;
+              })}
             </div>
             <button className="subtle" onClick={() => { setPage("Model manager"); setTab("Catalog"); }}>Browse available models</button>
           </fieldset>}
@@ -266,7 +277,8 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
               </div>}
               <div role="group" aria-label="Configured models">
                 {tasks.map(item => {
-                  const models = installed?.[item.id] ?? [];
+                   const models = item.id === "denoise" ? withModelFirst(values.denoise, defaultDenoiseModel.id)
+                     : installed?.[item.id] ?? [];
                   const explicit = models.find(model => model.available !== false && model.id === values[item.field]);
                   const fallback = item.id === "denoise" ? defaultDenoiseModel.id
                     : item.id === "sharpen" ? models.find(model => model.available !== false)?.id : undefined;
@@ -322,7 +334,8 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
               {catalog?.cached && <p className="hint">Showing the last saved catalog.</p>}
               {!catalog?.catalog.length && <p className="hint">{catalog ? "No models found." : "Refresh the catalog to find downloadable models."}</p>}
               {tasks.map(item => {
-                const models = catalog?.catalog.filter(model => model.task === item.id) ?? [];
+                const matches = catalog?.catalog.filter(model => model.task === item.id) ?? [];
+                const models = item.id === "denoise" ? withModelFirst(matches, defaultCatalogDenoiserId) : matches;
                 return models.length > 0 && <section className="model-group" key={item.id}>
                   <h3>{item.label}</h3>
                   {models.map(model => <div className="model-row" key={`${model.id}:${model.version}`}>
