@@ -1,11 +1,14 @@
 #include "PictureRecipe.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <iostream>
@@ -44,6 +47,38 @@ int main(int argc, char **argv)
   QCoreApplication app{argc, argv};
   QTemporaryDir directory;
   if(!directory.isValid()) return 1;
+
+  QStandardPaths::setTestModeEnabled(true);
+  PictureRecipeStore store;
+  const QString source = directory.filePath("camera.raw");
+  if(!writeFile(source, "first")) return 1;
+  const QFileInfo info{source};
+  const auto timestamp = info.lastModified();
+  const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/recipes";
+  const QByteArray identity = info.canonicalFilePath().toUtf8() + "5"
+    + QByteArray::number(timestamp.toMSecsSinceEpoch());
+  const QString legacy = root + "/" + QString::fromLatin1(
+    QCryptographicHash::hash(identity, QCryptographicHash::Sha1).toHex()) + ".json";
+  if(!QDir{}.mkpath(root) || !writeFile(legacy, R"({"globalModelId":"legacy"})")) return 1;
+  const auto old = store.load(source, 4, 2);
+  if(!old || old->globalModelId != "legacy") return 1;
+  store.save(source, recipeWithMask(0.25f));
+  const auto stable = PictureRecipeStore::pathForSource(source);
+  const auto touch = [&source](const QDateTime &time) {
+    QFile file{source};
+    return file.open(QIODevice::ReadWrite) && file.setFileTime(time, QFileDevice::FileModificationTime);
+  };
+  const auto later = timestamp.addDays(-1);
+  if(QFile::exists(legacy) || !touch(later) || PictureRecipeStore::pathForSource(source) != stable)
+    return 1;
+  const auto touched = store.load(source, 4, 2);
+  if(!touched || touched->layers.empty() || !touched->layers.front().baseMask) return 1;
+  if(!writeFile(source, "other") || !touch(later)
+     || store.loadResult(source, 4, 2).outcome != PictureRecipeLoadOutcome::Missing) return 1;
+  store.remove(source);
+  if(!writeFile(source, "first") || !store.load(source, 4, 2)) return 1;
+  store.remove(source);
+  if(QFile::exists(stable)) return 1;
 
   const QString missing = directory.filePath(QStringLiteral("missing.json"));
   if(PictureRecipeStore::loadAtPathResult(missing, 4, 2).outcome

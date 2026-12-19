@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace {
 
@@ -45,18 +46,69 @@ QString pictureRecipeLoadOutcomeName(const PictureRecipeLoadOutcome outcome)
   return QStringLiteral("invalid");
 }
 
+namespace {
+
+struct RecipePaths
+{
+  QFileInfo source;
+  QString directory;
+  QString legacy;
+
+  explicit RecipePaths(const QString &path) : source(PictureLibraryStore::normalizedPath(path))
+  {
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                            + QStringLiteral("/recipes");
+    const QByteArray name = source.filePath().toUtf8();
+    directory = root + "/" + QString::fromLatin1(
+      QCryptographicHash::hash(name, QCryptographicHash::Sha256).toHex());
+    // Legacy filenames cannot be reconstructed after the original mtime is lost.
+    const QByteArray identity = name + QByteArray::number(source.size())
+      + QByteArray::number(source.lastModified().toMSecsSinceEpoch());
+    legacy = root + "/" + QString::fromLatin1(
+      QCryptographicHash::hash(identity, QCryptographicHash::Sha1).toHex()) + ".json";
+  }
+
+  QString contentPath(bool saving = false) const
+  {
+    // Verify on every lookup, even for replacements with preserved timestamps.
+    auto stamp = std::make_tuple(source.filePath(), source.size(), source.lastModified(),
+                                 source.metadataChangeTime(), source.birthTime());
+    static thread_local decltype(stamp) previous;
+    static thread_local QString cached;
+    if(saving && !cached.isEmpty() && previous == stamp) return cached;
+
+    QFile file{source.filePath()};
+    QCryptographicHash hash{QCryptographicHash::Sha256};
+    if(!source.isFile() || !file.open(QIODevice::ReadOnly) || !hash.addData(&file)
+       || file.error() != QFileDevice::NoError || file.pos() != source.size())
+      throw std::runtime_error{"failed to read recipe source"};
+    previous = stamp;
+    cached = directory + "/" + QString::fromLatin1(hash.result().toHex()) + ".json";
+    return cached;
+  }
+};
+
+void removeRecipeFiles(const QString &recipePath)
+{
+  const QFileInfo recipeInfo{recipePath};
+  if(!QFile::remove(recipePath)) return;
+  const QStringList masks = recipeInfo.dir().entryList(
+    {recipeInfo.completeBaseName() + QStringLiteral("-layer-*")}, QDir::Files);
+  for(const QString &mask : masks) recipeInfo.dir().remove(mask);
+}
+
+} // namespace
+
 QString PictureRecipeStore::pathForSource(const QString &sourcePath)
 {
-  const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                            + QStringLiteral("/recipes");
-  QDir{}.mkpath(directory);
-  const QFileInfo sourceInfo{sourcePath};
-  const QByteArray identity = PictureLibraryStore::normalizedPath(sourcePath).toUtf8()
-                              + QByteArray::number(sourceInfo.size())
-                              + QByteArray::number(sourceInfo.lastModified().toMSecsSinceEpoch());
-  const QString key = QString::fromLatin1(
-    QCryptographicHash::hash(identity, QCryptographicHash::Sha1).toHex());
-  return directory + QLatin1Char('/') + key + QStringLiteral(".json");
+  const RecipePaths paths{sourcePath};
+  if(!paths.source.exists())
+  {
+    QDir{}.mkpath(QFileInfo{paths.legacy}.absolutePath());
+    return paths.legacy;
+  }
+  QDir{}.mkpath(paths.directory);
+  return paths.contentPath();
 }
 
 QString PictureRecipeStore::presetDirectory()
@@ -123,7 +175,10 @@ PictureRecipe PictureRecipeStore::scaled(
 void PictureRecipeStore::save(const QString &sourcePath, const PictureRecipe &recipe) const
 {
   if(sourcePath.isEmpty()) throw std::invalid_argument{"cannot save a recipe without a source"};
-  saveAtPath(pathForSource(sourcePath), recipe);
+  const RecipePaths paths{sourcePath};
+  if(!QDir{}.mkpath(paths.directory)) throw std::runtime_error{"failed to create recipe directory"};
+  saveAtPath(paths.contentPath(true), recipe);
+  if(QFile::exists(paths.legacy)) removeRecipeFiles(paths.legacy);
 }
 
 void PictureRecipeStore::saveAtPath(const QString &path, const PictureRecipe &recipe,
@@ -263,12 +318,13 @@ void PictureRecipeStore::saveAtPath(const QString &path, const PictureRecipe &re
 
 void PictureRecipeStore::remove(const QString &sourcePath) const
 {
-  const QString recipePath = pathForSource(sourcePath);
-  const QFileInfo recipeInfo{recipePath};
-  QFile::remove(recipePath);
-  const QStringList masks = recipeInfo.dir().entryList(
-    {recipeInfo.completeBaseName() + QStringLiteral("-layer-*")}, QDir::Files);
-  for(const QString &mask : masks) recipeInfo.dir().remove(mask);
+  const RecipePaths paths{sourcePath};
+  if(QDir{paths.directory}.exists() && paths.source.isFile())
+  {
+    removeRecipeFiles(paths.contentPath());
+    QDir{}.rmdir(paths.directory);
+  }
+  if(QFile::exists(paths.legacy)) removeRecipeFiles(paths.legacy);
 }
 
 QStringList PictureRecipeStore::presetNames() const
@@ -323,7 +379,18 @@ std::optional<PictureRecipe> PictureRecipeStore::load(
 PictureRecipeLoadResult PictureRecipeStore::loadResult(
   const QString &sourcePath, const int targetWidth, const int targetHeight) const
 {
-  return loadAtPathResult(pathForSource(sourcePath), targetWidth, targetHeight);
+  const RecipePaths paths{sourcePath};
+  if(QDir{paths.directory}.exists() && paths.source.exists())
+  {
+    QString path;
+    try { path = paths.contentPath(); }
+    catch(const std::runtime_error &error)
+    {
+      return {PictureRecipeLoadOutcome::Unreadable, std::nullopt, QString::fromUtf8(error.what())};
+    }
+    if(QFile::exists(path)) return loadAtPathResult(path, targetWidth, targetHeight);
+  }
+  return loadAtPathResult(paths.legacy, targetWidth, targetHeight);
 }
 
 std::optional<PictureRecipe> PictureRecipeStore::loadAtPath(
