@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { configuredModels, control, type ModelCatalog } from "./desktop";
 
 export const defaultDenoiseModel = { id: "hf:rawdenoise-okeinla-v1.1", name: "Okeinla 1.1" };
@@ -13,10 +13,17 @@ function hasDenoiseModel(catalog: ModelCatalog, id: string) {
 
 export function useModels() {
   const [catalog, setCatalog] = useState<ModelCatalog>({ denoise: [], sharpen: [], provider: "cpu" });
+  const catalogRevision = useRef(0);
+
+  function applyModelSettings(settings: ModelCatalog) {
+    ++catalogRevision.current;
+    setCatalog(settings);
+  }
 
   async function refreshModels() {
+    const revision = ++catalogRevision.current;
     const models = await configuredModels();
-    setCatalog(models);
+    if (revision === catalogRevision.current) setCatalog(models);
     return models;
   }
 
@@ -54,6 +61,7 @@ export function useModels() {
     defaultSharpenModelId: (catalog.sharpen.find((model) => model.available && model.id === catalog.defaultSharpenModelId)
       ?? catalog.sharpen.find((model) => model.available))?.id ?? "",
     refreshModels,
+    applyModelSettings,
     ensureDenoiseModels,
   };
 }

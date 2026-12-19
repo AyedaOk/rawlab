@@ -29,8 +29,9 @@ const tasks = [
   { id: "depth", label: "Depth estimation" },
 ];
 
-export default function ModelManager({ refreshEditorModels, close }: {
-  refreshEditorModels: () => void;
+export default function ModelManager({ applyModelSettings, setSettingsBusy, close }: {
+  applyModelSettings: (settings: ModelCatalog) => void;
+  setSettingsBusy: (busy: boolean) => void;
   close: () => void;
 }) {
   const [page, setPage] = useState<(typeof pages)[number]["name"]>("Processing");
@@ -53,10 +54,12 @@ export default function ModelManager({ refreshEditorModels, close }: {
   const [removal, setRemoval] = useState<{ task: string; id: string; name: string } | null>(null);
 
   async function refresh() {
-    setData(await control<Settings>({ operation: "settings" }));
-    refreshEditorModels();
+    const settings = await control<Settings>({ operation: "settings" });
+    setData(settings);
+    applyModelSettings(settings);
   }
   async function run(label: string, operation: () => Promise<void>, cancellable = false) {
+    setSettingsBusy(true);
     setBusy(label);
     setError("");
     setStatus("");
@@ -64,7 +67,7 @@ export default function ModelManager({ refreshEditorModels, close }: {
     setNetwork(cancellable);
     try { await operation(); }
     catch (caught) { setError(String(caught)); }
-    finally { setBusy(""); setNetwork(false); }
+    finally { setBusy(""); setNetwork(false); setSettingsBusy(false); }
   }
   useEffect(() => { void run("Reading settings…", refresh); }, []);
   useEffect(() => {
@@ -112,7 +115,7 @@ export default function ModelManager({ refreshEditorModels, close }: {
     <div className="model-manager">
       <header className="preferences-header">
         <h2 id="settings-title">Preferences</h2>
-        <button className="icon" aria-label="Close" onClick={close}><X size={18} /></button>
+        <button className="icon" aria-label="Close" disabled={!!busy} onClick={close}><X size={18} /></button>
       </header>
       <div className="preferences-layout">
         <nav className="preferences-nav" aria-label="Preferences sections">

@@ -6,7 +6,6 @@ import {
 } from "./desktop";
 import { type Mark, type DepthRange } from "./mask";
 import { PersistenceQueue } from "./persistence";
-import { defaultDenoiseModel } from "./useModels";
 
 export type Layer = {
   marks: Mark[];
@@ -74,7 +73,7 @@ export function restoreLayer(value: unknown, index: number): Layer {
     // Keep the defaults used by older recipes that omitted these fields.
     blend: layer.blend ?? 75,
     blendMode: layer.blendMode ?? "original",
-    modelId: layer.modelId || (isDesktop() ? defaultDenoiseModel.id : ""),
+    modelId: layer.modelId ?? "",
     marks: Array.isArray(layer.marks) ? layer.marks : [],
     points: Array.isArray(layer.points) ? layer.points : [],
   };
@@ -175,20 +174,20 @@ export function usePhotoPersistence({
     return () => unlisten?.();
   }, []);
 
-  function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb") {
+  function recipeFor(p: Photo, outputKind?: "cfa" | "linear-rgb", resolveDefaults = true) {
     const depthMaps = Object.fromEntries(Object.entries(p.depthMaps ?? {})
       .filter(([key]) => p.layers.some(layer => layer.depth?.map === key)));
     return {
       ...(Object.keys(depthMaps).length ? { depthMaps } : {}),
       layers: p.layers.map((l) => ({
         ...l,
-        modelId: l.modelId || defaultDenoiseModelId,
+        modelId: l.modelId || (resolveDefaults ? defaultDenoiseModelId : ""),
       })),
       highlights: p.highlights,
       chromaticAberration: p.chromaticAberration,
       lensCorrection: p.lensCorrection,
       ...(outputKind ? { outputKind } : {}),
-      sharpenModelId: p.sharpenModelId ?? defaultSharpenModelId,
+      sharpenModelId: p.sharpenModelId || (resolveDefaults ? defaultSharpenModelId : ""),
     };
   }
   const recipeKey = useMemo(
@@ -199,7 +198,8 @@ export function usePhotoPersistence({
   function scheduleRecipe(item: Photo, delay: number) {
     if (!isDesktop() || !item.rawPath || !loadedRecipes.current.has(item.id) || loadingRecipes.current.has(item.id)) return;
     const path = item.rawPath;
-    const snapshot = recipeFor(item);
+    // Keep inherited model selections in editable recipes; exports and presets pin the models they use.
+    const snapshot = recipeFor(item, undefined, !!externalSession);
     persistence.current!.schedule(`recipe:${path}`, delay, () =>
       saveRecipe(path, snapshot, item.previewWidth ?? 1024, item.previewHeight ?? 1024));
   }

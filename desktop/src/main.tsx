@@ -45,7 +45,7 @@ function App() {
   const [exportKind, setExportKind] = useState<"cfa" | "linear-rgb">("cfa");
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("");
-  const { catalog, defaultDenoiseAvailable, defaultDenoiseModelId, defaultSharpenModelId, refreshModels, ensureDenoiseModels } = useModels();
+  const { catalog, defaultDenoiseAvailable, defaultDenoiseModelId, defaultSharpenModelId, refreshModels, applyModelSettings, ensureDenoiseModels } = useModels();
   const reportModelDownload = (name: string) => setProgress(`Downloading ${name}…`);
   const [notice, setNotice] = useState(
     "Ready · Import pictures or a folder to begin",
@@ -73,7 +73,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (!isDesktop()) return;
-    refreshEditorModels();
+    void refreshModels().catch((error) => setNotice(String(error)));
   }, []);
   async function restorePresets(names: string[]) {
     const shared: typeof presets = [];
@@ -88,13 +88,11 @@ function App() {
     }
     setPresets(shared);
   }
-  function refreshEditorModels() {
-    void refreshModels().catch((error) => setNotice(String(error)));
-  }
   // Lock processing controls while a Darktable export runs or its failed save awaits retry,
   // so the exported DNG and the persisted recipe cannot diverge.
   const externalLock = !!externalSession && (processing || externalPendingExit);
   const [settings, showSettings] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [presets, setPresets] = useState<
     (Omit<StoredRecipe, "layers"> & {
       name: string;
@@ -808,12 +806,14 @@ function App() {
                   {isDesktop() && active.sharpen === "AI" && exportKind === "linear-rgb" && (
                     <select
                       aria-label="AI sharpening model"
-                      value={photo.sharpenModelId ?? defaultSharpenModelId}
+                       value={photo.sharpenModelId || defaultSharpenModelId}
                       onChange={(e) => {
                         patchPhoto({ sharpenModelId: e.target.value, dirty: true });
                       }}
                     >
-                      <option value="">Select model</option>
+                       <option value="">Select model</option>
+                       {photo.sharpenModelId && !catalog.sharpen.some(model => model.id === photo.sharpenModelId) &&
+                         <option value={photo.sharpenModelId}>{photo.sharpenModelId} (missing)</option>}
                       {catalog.sharpen.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.name}
@@ -935,17 +935,14 @@ function App() {
             className="modal"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
-              e.preventDefault();
-              const name = presetName.trim();
-              if (!name) return;
-              const preset = {
-                sharpenModelId: photo.sharpenModelId ?? defaultSharpenModelId,
-                name,
-                layers: photo.layers.map((l) => ({ ...l })),
-                depthMaps: photo.depthMaps,
-                highlights: photo.highlights,
-                chromaticAberration: photo.chromaticAberration,
-                lensCorrection: photo.lensCorrection,
+               e.preventDefault();
+               const name = presetName.trim();
+               if (!name) return;
+               const snapshot = recipeFor(photo);
+               const preset = {
+                 name,
+                 ...snapshot,
+                 layers: isDesktop() ? snapshot.layers : photo.layers.map((l) => ({ ...l })),
               };
               setPresets((ps) =>
                 ps.some((p) => p.name === name)
@@ -953,8 +950,7 @@ function App() {
                   : [...ps, preset],
               );
                if (isDesktop()) {
-                 const snapshot = recipeFor({ ...photo, preset: name });
-                 const width = photo.previewWidth ?? 1024;
+                  const width = photo.previewWidth ?? 1024;
                  const height = photo.previewHeight ?? 1024;
                  schedulePreset(name, () => savePreset(name, snapshot, width, height));
                }
@@ -998,14 +994,17 @@ function App() {
       {settings && (
         <dialog
           ref={dialog}
-           aria-labelledby="settings-title"
+          aria-labelledby="settings-title"
           className="modal-backdrop"
-          onCancel={() => showSettings(false)}
-          onClick={() => showSettings(false)}
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!settingsBusy) showSettings(false);
+          }}
+          onClick={() => { if (!settingsBusy) showSettings(false); }}
         >
           <section className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
              {isDesktop() ? (
-               <ModelManager refreshEditorModels={refreshEditorModels} close={() => showSettings(false)} />
+               <ModelManager applyModelSettings={applyModelSettings} setSettingsBusy={setSettingsBusy} close={() => showSettings(false)} />
              ) : (
                <>
                  <Aperture size={30} />

@@ -42,6 +42,7 @@ test('catalog refresh exposes an already downloaded depth model for selection', 
           case 'preset_list': return {names:[]};
           case 'settings': return {...models(),sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,providers:[],runtimeError:''};
           case 'catalog':
+            await new Promise<void>(resolve => { (window as any).__finishCatalog = resolve; });
             discovered=true;
             return {catalog:[{id:'small',name:'Depth Anything V2 Small',task:'depth',installed:true}]};
           case 'settings_save': ({activeDepthModelId,provider}=args.request); return {saved:true};
@@ -60,6 +61,12 @@ test('catalog refresh exposes an already downloaded depth model for selection', 
   await expect(selector.locator('option')).toHaveCount(1);
   await page.getByRole('button',{name:'Browse available models'}).click();
   await page.getByRole('button',{name:'Refresh catalog'}).click();
+  const preferences = page.getByRole('dialog',{name:'Preferences'});
+  await expect(preferences.getByRole('button',{name:'Close',exact:true})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(preferences).toBeVisible();
+  await expect(preferences.getByRole('button',{name:'Cancel request'})).toBeVisible();
+  await page.evaluate(() => (window as any).__finishCatalog());
   await expect(page.getByText('Installed',{exact:true}).last()).toBeVisible();
   await page.getByRole('button',{name:'Installed',exact:true}).click();
   await expect(configured.getByText('Depth Anything V2 Small',{exact:true})).toBeVisible();
@@ -147,6 +154,21 @@ test('Preferences saves model defaults and keeps local model controls in the add
   await expect(page.getByText('Settings saved')).toBeVisible();
   await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
   await page.getByRole('button',{name:'Select new.ARW',exact:true}).dblclick();
+  await expect(page.getByLabel('Denoise model')).toHaveValue('local:denoise');
+
+  await page.getByRole('button',{name:'Presets',exact:true}).click();
+  await page.getByRole('button',{name:'Save current settings…'}).click();
+  await page.getByRole('textbox',{name:'Preset name'}).fill('Local default');
+  await page.getByRole('dialog',{name:'Save preset'}).getByRole('button',{name:'Save',exact:true}).click();
+  await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  await page.getByRole('button',{name:'Active models',exact:true}).click();
+  await page.getByLabel('Default denoise model').selectOption('');
+  await page.getByRole('button',{name:'Save changes'}).click();
+  await expect(page.getByText('Settings saved')).toBeVisible();
+  await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
+  // A failed preset read falls back to the snapshot saved in this session.
+  await page.getByRole('button',{name:'Presets',exact:true}).click();
+  await page.getByRole('button',{name:'Local default',exact:true}).click();
   await expect(page.getByLabel('Denoise model')).toHaveValue('local:denoise');
 });
 
