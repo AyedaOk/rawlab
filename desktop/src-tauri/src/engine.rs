@@ -465,6 +465,7 @@ pub async fn desktop_control(app: tauri::AppHandle, engine: tauri::State<'_,Engi
 #[tauri::command]
 pub async fn process_raw(
     app: tauri::AppHandle,
+    session: tauri::State<'_, Option<crate::integration::ExternalSession>>,
     engine: tauri::State<'_, ProcessingEngine>,
     path: String,
     recipe: serde_json::Value,
@@ -483,6 +484,9 @@ pub async fn process_raw(
         return Err("Select the source using Import first".into());
     }
     if let Some(ref destination) = output {
+        if let Some(session) = session.inner() {
+            session.validate_export(&path, destination)?;
+        }
         if !PathBuf::from(destination).is_absolute() || !app.fs_scope().is_allowed(destination) {
             return Err("Choose the DNG destination using the Save dialog".into());
         }
