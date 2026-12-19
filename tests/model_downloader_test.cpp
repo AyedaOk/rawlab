@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -98,6 +99,21 @@ int main(int argc, char **argv)
   downloader.start();
   loop.exec();
   if(!failure.isEmpty() || installed != 1 || !ModelDownloader::isInstalled(installRoot, parsed.front())) return 1;
+
+  QTcpServer stalled;
+  if(!stalled.listen(QHostAddress::LocalHost)) return 1;
+  const QUrl stalledUrl{QStringLiteral("http://127.0.0.1:%1/").arg(stalled.serverPort())};
+  ModelDownloader timed{installRoot, stalledUrl, nullptr, 200};
+  QEventLoop timeoutLoop;
+  bool failed = false;
+  QObject::connect(&timed, &ModelDownloader::failed, &timeoutLoop, [&] {
+    failed = true;
+    timeoutLoop.quit();
+  });
+  QTimer::singleShot(5000, &timeoutLoop, &QEventLoop::quit);
+  timed.start();
+  timeoutLoop.exec();
+  if(!failed || timed.isRunning() || !stalled.hasPendingConnections()) return 1;
 
   ApplicationSettingsData settings;
   settings.denoiseModels.push_back({QStringLiteral("manual"), QStringLiteral("Manual"),

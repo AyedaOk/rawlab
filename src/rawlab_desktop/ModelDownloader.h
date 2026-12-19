@@ -19,7 +19,8 @@ class ModelDownloader final : public QObject
 
 public:
   explicit ModelDownloader(QObject *parent = nullptr);
-  ModelDownloader(QString modelRoot, QUrl repositoryUrl, QObject *parent = nullptr);
+  ModelDownloader(QString modelRoot, QUrl repositoryUrl, QObject *parent = nullptr,
+                  int inactivityTimeoutMs = 30'000);
   ~ModelDownloader() override;
 
   QString modelRoot() const;

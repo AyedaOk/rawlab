@@ -33,9 +33,11 @@ ModelDownloader::ModelDownloader(QObject *parent)
 {
 }
 
-ModelDownloader::ModelDownloader(QString modelRoot, QUrl repositoryUrl, QObject *parent)
+ModelDownloader::ModelDownloader(QString modelRoot, QUrl repositoryUrl, QObject *parent,
+                                 int inactivityTimeoutMs)
   : QObject{parent}, modelRoot_{std::move(modelRoot)}, repositoryUrl_{std::move(repositoryUrl)}
 {
+  network_.setTransferTimeout(inactivityTimeoutMs);
 }
 
 ModelDownloader::~ModelDownloader()
