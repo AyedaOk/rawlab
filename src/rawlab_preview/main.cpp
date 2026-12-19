@@ -18,7 +18,9 @@
 #include <QJsonObject>
 #include <QTextStream>
 #include <cmath>
+#include <future>
 #include <iostream>
+#include <thread>
 
 // Private desktop bridge protocol v1. stdout is one JSON response; diagnostics
 // go to stderr. No output paths are accepted and source files are never modified.
@@ -54,16 +56,28 @@ static QImage linearDisplay(rawlab::image::LinearRawPreview preview,
         {preview.width, preview.height, std::move(preview.pixels)}, metadata, corrections)
     : rawlab::image::LinearRgbImage{preview.width, preview.height, std::move(preview.pixels)};
   QImage display{linear.width, linear.height, QImage::Format_RGB888};
-  for(int y = 0; y < linear.height; ++y)
-    for(int x = 0; x < linear.width; ++x)
+  if(display.isNull()) throw std::runtime_error{"Cannot allocate preview image"};
+  auto *pixels = display.bits();
+  const auto stride = display.bytesPerLine();
+  const auto renderRows = [&](int begin, int end) {
+    for(int y = begin; y < end; ++y)
     {
-      auto *pixel = display.scanLine(y) + x * 3;
-      const std::size_t offset = (static_cast<std::size_t>(y) * linear.width + x) * 3U;
+      auto *row = pixels + y * stride;
+      const auto *source = linear.pixels.data() + static_cast<std::size_t>(y) * linear.width * 3U;
       if(residual)
-        residual->render(linear.pixels.data() + offset, pixel);
-      else for(int channel = 0; channel < 3; ++channel)
-        pixel[channel] = displayByte(linear.pixels[offset + channel]);
+        for(int x = 0; x < linear.width; ++x) residual->render(source + x * 3, row + x * 3);
+      else
+        std::transform(source, source + linear.width * 3, row, displayByte);
     }
+  };
+  const int workers = linear.pixels.size() < 600'000 ? 1
+    : std::min(linear.height, static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 4U)));
+  std::vector<std::future<void>> jobs;
+  for(int i = 1; i < workers; ++i)
+    jobs.push_back(std::async(std::launch::async, renderRows,
+                              linear.height * i / workers, linear.height * (i + 1) / workers));
+  renderRows(0, linear.height / workers);
+  for(auto &job : jobs) job.get();
   return display;
 }
 
@@ -95,14 +109,7 @@ static rawlab::dng::DngPreviews dngPreviews(const rawlab::raw::RawImage &image,
                                              const rawlab::image::OpticsOptions &optics)
 {
   const int dimension = std::max(image.width(), image.height());
-  const QImage display = (optics.chromaticAberration || optics.lensCorrection)
-    ? correctedDisplay(image, optics, dimension, rawlab::image::PreviewQuality::High)
-    : [&] {
-        const auto preview = rawlab::image::renderRawPreview(
-          image, dimension, rawlab::image::PreviewQuality::High);
-        return QImage{preview.image.pixels.data(), preview.image.width, preview.image.height,
-                      preview.image.width * 3, QImage::Format_RGB888}.copy();
-      }();
+  const QImage display = correctedDisplay(image, optics, dimension, rawlab::image::PreviewQuality::High);
   return {jpegPreview(display, 320), jpegPreview(display, dimension)};
 }
 

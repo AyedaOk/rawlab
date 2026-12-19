@@ -75,18 +75,11 @@ std::uint8_t dngColor(raw::CfaColor color)
   throw std::invalid_argument{"Unsupported CFA color for DNG export"};
 }
 
-std::vector<std::uint16_t> toUint16Cfa(const raw::RawImage &image)
+std::uint16_t toUint16Cfa(float sample)
 {
-  std::vector<std::uint16_t> cfa;
-  cfa.reserve(image.samples().size());
-  for(const float sample : image.samples())
-  {
-    if(!std::isfinite(sample)) throw std::invalid_argument{"DNG CFA contains a non-finite sample"};
-    // WhiteLevel describes saturation, not the storage limit; retain sensor overshoot.
-    const float clipped = std::clamp(sample, 0.0f, 65535.0f);
-    cfa.push_back(static_cast<std::uint16_t>(std::lround(clipped)));
-  }
-  return cfa;
+  if(!std::isfinite(sample)) throw std::invalid_argument{"DNG CFA contains a non-finite sample"};
+  // WhiteLevel describes saturation, not the storage limit; retain sensor overshoot.
+  return static_cast<std::uint16_t>(std::lround(std::clamp(sample, 0.0f, 65535.0f)));
 }
 
 bool validColorMetadata(const raw::RawMetadata &metadata)
@@ -155,22 +148,17 @@ void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata)
                                                    metadata.description.c_str());
 }
 
-std::vector<std::uint16_t> linearRgbSamples(const raw::RawImage &image,
+std::vector<std::uint8_t> compressLinearRgb(const raw::RawImage &image,
                                              int &width, int &height,
                                              const image::OpticsOptions &optics)
 {
   const auto linear = image::renderLinearRgb(image, optics);
   width = linear.width;
   height = linear.height;
-  std::vector<std::uint16_t> samples;
-  samples.reserve(linear.pixels.size());
-  for(const float value : linear.pixels)
-  {
+  return losslessJpeg(linear.pixels, width, height, 3, [](float value) {
     if(!std::isfinite(value)) throw std::invalid_argument{"Linear RGB contains a non-finite sample"};
-    samples.push_back(static_cast<std::uint16_t>(std::lround(
-      std::clamp(value, 0.0f, 1.0f) * 65535.0f)));
-  }
-  return samples;
+    return static_cast<std::uint16_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f));
+  });
 }
 
 bool validPositive(const std::optional<double> value)
@@ -490,7 +478,6 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
     }
     registerDngFields(tif);
     const float white = std::clamp(metadata.whiteLevel, 1.0f, 65535.0f);
-    const std::vector<std::uint16_t> cfa = toUint16Cfa(image);
     raw::ActiveArea active = metadata.activeArea;
     if(active.width <= 0 || active.height <= 0) active = {0, 0, image.width(), image.height()};
     if(active.left < 0 || active.top < 0 || active.width <= 0 || active.height <= 0
@@ -597,8 +584,8 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
 
     // Two JPEG components predict each Bayer column parity independently.
     const int components = image.width() % 2 == 0 ? 2 : 1;
-    const auto compressed = losslessJpeg(cfa, image.width() / components, image.height(), components);
-    if(TIFFWriteRawStrip(tif, 0, const_cast<std::uint8_t *>(compressed.data()), compressed.size())
+    auto compressed = losslessJpeg(image.samples(), image.width() / components, image.height(), components, toUint16Cfa);
+    if(TIFFWriteRawStrip(tif, 0, compressed.data(), compressed.size())
        != static_cast<tmsize_t>(compressed.size()))
       throw std::runtime_error{"Could not write lossless DNG samples"};
 
@@ -633,7 +620,7 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
 
   int width = 0;
   int height = 0;
-  const std::vector<std::uint16_t> rgb = linearRgbSamples(image, width, height, optics);
+  auto compressed = compressLinearRgb(image, width, height, optics);
   const bool canonical = previews && validPreview(previews->thumbnail)
                          && validPreview(previews->display);
   if(previews && !canonical) throw std::invalid_argument{"Incomplete DNG JPEG previews"};
@@ -673,8 +660,7 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
                  static_cast<std::uint32_t>(blackLevel.size()), blackLevel.data());
     TIFFSetField(tif, TIFFTAG_WHITELEVEL,
                  static_cast<std::uint32_t>(whiteLevel.size()), whiteLevel.data());
-    const auto compressed = losslessJpeg(rgb, width, height, 3);
-    if(TIFFWriteRawStrip(tif, 0, const_cast<std::uint8_t *>(compressed.data()), compressed.size())
+    if(TIFFWriteRawStrip(tif, 0, compressed.data(), compressed.size())
        != static_cast<tmsize_t>(compressed.size()))
       throw std::runtime_error{"Could not write lossless linear RGB DNG samples"};
     requireTiffOk(TIFFWriteDirectory(tif), "linear RGB DNG directory");

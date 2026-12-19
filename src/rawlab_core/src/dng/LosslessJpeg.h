@@ -10,15 +10,16 @@
 namespace rawlab::dng {
 
 // JPEG SOF3, predictor 1, no point transform: preserve every uint16 sample.
-inline std::vector<std::uint8_t> losslessJpeg(std::span<const std::uint16_t> samples,
-                                             int width, int height, int components)
+template<typename Quantize>
+std::vector<std::uint8_t> losslessJpeg(std::span<const float> samples,
+                                       int width, int height, int components, Quantize quantize)
 {
   if(width <= 0 || width > 65535 || height <= 0 || height > 65535
      || components < 1 || components > 3
      || samples.size() != static_cast<std::size_t>(width) * height * components)
     throw std::invalid_argument{"Invalid lossless JPEG dimensions"};
   std::vector<std::uint8_t> bytes;
-  bytes.reserve(samples.size());
+  bytes.reserve(samples.size() * 2);
   const auto byte = [&](unsigned value) { bytes.push_back(static_cast<std::uint8_t>(value)); };
   const auto word = [&](unsigned value) { byte(value >> 8); byte(value); };
   word(0xffd8);
@@ -58,13 +59,17 @@ inline std::vector<std::uint8_t> losslessJpeg(std::span<const std::uint16_t> sam
     }
   };
   const std::size_t rowSize = static_cast<std::size_t>(width) * components;
+  int first[3]{32768, 32768, 32768};
+  int left[3]{};
   for(int y = 0; y < height; ++y)
     for(int x = 0; x < width; ++x)
       for(int c = 0; c < components; ++c)
       {
         const std::size_t i = y * rowSize + x * components + c;
-        const int predictor = x ? samples[i - components] : (y ? samples[i - rowSize] : 32768);
-        int difference = static_cast<int>(samples[i]) - predictor;
+        const int sample = quantize(samples[i]);
+        int difference = sample - (x ? left[c] : first[c]);
+        if(!x) first[c] = sample;
+        left[c] = sample;
         // Lossless JPEG uses modulo-16-bit differences at precision 16.
         if(difference > 32767) difference -= 65536;
         if(difference < -32768) difference += 65536;
