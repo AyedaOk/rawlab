@@ -7,6 +7,7 @@ type Runtime = {
   runtimeError: string;
   runtimeVersion?: string;
 };
+type GpuTest = { provider: string; deviceId: number };
 type Settings = ModelCatalog & Runtime & {
   sam: { id: string; name: string; folder: string; origin?: string; version?: string; available?: boolean }[];
   activeSamModelId: string;
@@ -39,6 +40,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
   const [data, setData] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Draft>({});
   const [probe, setProbe] = useState<Runtime | null>(null);
+  const [gpuTest, setGpuTest] = useState<(GpuTest & { configuration: string }) | null>(null);
   const [runtimeDismissed, setRuntimeDismissed] = useState(false);
   const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
   const [error, setError] = useState("");
@@ -83,6 +85,8 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
 
   const values = data && { ...data, ...draft };
   const runtime = probe ?? (draft.runtimeLibrary === undefined ? data : null);
+  const gpuProviders = runtime?.providers.filter(item => ["cuda", "tensorrt", "rocm"].includes(item.id));
+  const gpuConfiguration = JSON.stringify([values?.runtimeLibrary, values?.provider, values?.deviceId]);
   const selectedModels = values && [
     { key: "defaultDenoiseModelId", label: "Default denoise model", models: data!.denoise, fallback: "Okeinla 1.1 (download on demand)" },
     { key: "defaultSharpenModelId", label: "Default AI sharpening model", models: data!.sharpen, fallback: "First available model" },
@@ -135,11 +139,11 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
             <div className="preferences-grid">
               <label><span>Provider</span><select value={values.provider} onChange={event => setDraft({ ...draft, provider: event.target.value })}>
                 <option value="auto">Auto</option><option value="cpu">CPU</option>
-                {values.provider !== "auto" && values.provider !== "cpu" && !runtime?.providers.some(item => item.id === values.provider)
-                  && <option value={values.provider}>{values.provider.toUpperCase()} (not detected)</option>}
-                {runtime?.providers.filter(item => item.id !== "cpu" && item.id !== "auto").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {values.provider !== "auto" && values.provider !== "cpu" && !gpuProviders?.some(item => item.id === values.provider)
+                  && <option value={values.provider}>{values.provider.toUpperCase()} (unavailable)</option>}
+                {gpuProviders?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select></label>
-              {values.provider !== "cpu" && (values.provider !== "auto" || runtime?.providers.some(item => item.id !== "cpu")) &&
+              {values.provider !== "cpu" && (values.provider !== "auto" || !!gpuProviders?.length) &&
                 <label><span>GPU device ID</span><input type="number" min="0" value={values.deviceId}
                 onChange={event => setDraft({ ...draft, deviceId: Math.max(0, Math.trunc(+event.target.value)) })} /></label>}
               <label className="full-field"><span>ONNX Runtime library</span><input readOnly placeholder="Bundled runtime" value={values.runtimeLibrary} /></label>
@@ -155,8 +159,16 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
                 setRuntimeDismissed(false);
                 setProbe(await control<Runtime>({ operation: "settings_probe", runtimeLibrary: draft.runtimeLibrary }));
               })}>Check runtime</button>
+              <button className="subtle" disabled={values.provider === "cpu"} onClick={() => void run("Testing GPU inference…", async () => {
+                setGpuTest(null);
+                const result = await control<GpuTest>({ operation: "settings_test_gpu", runtimeLibrary: draft.runtimeLibrary,
+                  provider: values.provider, deviceId: values.deviceId });
+                setGpuTest({ ...result, configuration: gpuConfiguration });
+              })}>Test GPU inference</button>
             </div>
             {runtime?.runtimeVersion && <p className="hint">ONNX Runtime {runtime.runtimeVersion} · Detected providers: {runtime.providers.map(item => item.name).join(", ")}</p>}
+            {gpuTest?.configuration === gpuConfiguration &&
+              <p className="hint" role="status">GPU inference passed on {gpuTest.provider}, device {gpuTest.deviceId}.</p>}
             {runtime?.runtimeError && !runtimeDismissed && <div className="field-error dismissible-error" role="alert"><span>{runtime.runtimeError}</span>
               <button className="icon" aria-label="Dismiss runtime error" onClick={() => setRuntimeDismissed(true)}><X size={14} /></button>
             </div>}
@@ -267,8 +279,8 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
           setRuntimeDismissed(false);
         }}>Discard changes</button>}
         <button className="primary" disabled={!values || !!busy} onClick={() => void run("Saving settings…", async () => {
-          const { provider, deviceId, runtimeLibrary, activeSamModelId, activeDepthModelId, defaultDenoiseModelId, defaultSharpenModelId } = values!;
-          await control({ operation: "settings_save", provider, deviceId, runtimeLibrary, activeSamModelId,
+          const { provider, deviceId, activeSamModelId, activeDepthModelId, defaultDenoiseModelId, defaultSharpenModelId } = values!;
+          await control({ operation: "settings_save", provider, deviceId, runtimeLibrary: draft.runtimeLibrary, activeSamModelId,
             activeDepthModelId: activeDepthModelId ?? "", defaultDenoiseModelId: defaultDenoiseModelId ?? "",
             defaultSharpenModelId: defaultSharpenModelId ?? "" });
           setDraft({});

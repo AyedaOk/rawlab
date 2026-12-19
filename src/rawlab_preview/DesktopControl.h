@@ -55,18 +55,20 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
 {
   const auto operation=request["operation"].toString();
   auto settings=ApplicationSettingsStore{}.load();
+  if(operation=="settings_test_gpu")
+  {
+    const auto runtime = request["runtimeLibrary"].toString(settings.onnxRuntimeLibrary);
+    const auto provider = request["provider"].toString(settings.onnxProvider);
+    const auto deviceId = request.contains("deviceId") ? request["deviceId"].toInt(-1) : settings.onnxDeviceId;
+    const auto tested = rawlab::ai::OnnxSession::testGpu({provider.toStdString(), deviceId, runtime.toStdString()});
+    return {{"provider",QString::fromStdString(tested.name)},{"deviceId",deviceId}};
+  }
   if(operation=="settings" || operation=="settings_probe")
   {
-    auto result=ProcessingSession::models();QJsonArray sam,providers;
-    for(const auto &m : settings.samModels)
-    {
-      const QDir folder{m.folder};
-      sam.push_back(QJsonObject{{"id",m.id},{"name",m.name},{"folder",m.folder},{"sourceId",m.sourceId},
-        {"version",m.version},{"origin",m.origin},
-        {"available",QFileInfo{folder.filePath("encoder.onnx")}.isFile() && QFileInfo{folder.filePath("decoder.onnx")}.isFile()}});
-    }
+    QJsonArray providers;
     QString runtimeError, runtimeVersion;
-    const auto runtime = request["runtimeLibrary"].toString(settings.onnxRuntimeLibrary);
+    const auto runtime = operation == "settings_probe"
+      ? request["runtimeLibrary"].toString(settings.onnxRuntimeLibrary) : settings.onnxRuntimeLibrary;
     try {
       const auto info = rawlab::ai::OnnxSession::probeRuntime(runtime.toStdString());
       runtimeVersion = QString::fromStdString(info.version);
@@ -76,6 +78,14 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     catch(const std::exception &e){runtimeError=QString::fromUtf8(e.what());}
     if(operation == "settings_probe")
       return {{"providers",providers},{"runtimeVersion",runtimeVersion},{"runtimeError",runtimeError}};
+    auto result=ProcessingSession::models();QJsonArray sam;
+    for(const auto &m : settings.samModels)
+    {
+      const QDir folder{m.folder};
+      sam.push_back(QJsonObject{{"id",m.id},{"name",m.name},{"folder",m.folder},{"sourceId",m.sourceId},
+        {"version",m.version},{"origin",m.origin},
+        {"available",QFileInfo{folder.filePath("encoder.onnx")}.isFile() && QFileInfo{folder.filePath("decoder.onnx")}.isFile()}});
+    }
     result["sam"]=sam;result["activeSamModelId"]=settings.activeSamModelId;result["providers"]=providers;
     result["runtimeLibrary"]=settings.onnxRuntimeLibrary;result["deviceId"]=settings.onnxDeviceId;result["runtimeError"]=runtimeError;
     result["runtimeVersion"]=runtimeVersion;
@@ -86,11 +96,16 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     const auto provider=request["provider"].toString("auto");
     if(provider!="auto" && provider!="cpu" && provider!="cuda" && provider!="rocm" && provider!="tensorrt") throw std::runtime_error{"Unsupported ONNX provider"};
     const auto deviceId=request["deviceId"].toInt(-1);if(deviceId<0) throw std::runtime_error{"Device ID must be non-negative"};
-    const auto runtime=request["runtimeLibrary"].toString();
-    if(!runtime.isEmpty() && !QFileInfo{runtime}.isFile()) throw std::runtime_error{"ONNX Runtime library does not exist"};
+    if(request.contains("runtimeLibrary"))
+    {
+      const auto runtime = request["runtimeLibrary"].toString();
+      if(!request["runtimeLibrary"].isString() || (!runtime.isEmpty() && !QFileInfo{runtime}.isFile()))
+        throw std::runtime_error{"Invalid ONNX Runtime library path"};
+      settings.onnxRuntimeLibrary = runtime;
+    }
     const auto active=request["activeSamModelId"].toString();
     if(!active.isEmpty() && ApplicationSettingsStore::samModelById(settings,active).id.isEmpty()) throw std::runtime_error{"Selected SAM model is not installed"};
-    settings.onnxProvider=provider;settings.onnxDeviceId=deviceId;settings.onnxRuntimeLibrary=runtime;settings.activeSamModelId=active;
+    settings.onnxProvider=provider;settings.onnxDeviceId=deviceId;settings.activeSamModelId=active;
     if(request.contains("activeDepthModelId"))
     {
       const auto depthId = request["activeDepthModelId"].toString();

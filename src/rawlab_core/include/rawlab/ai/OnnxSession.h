@@ -68,7 +68,8 @@ public:
 
   const OnnxModelInfo &modelInfo() const { return modelInfo_; }
   static std::vector<OnnxProviderInfo> availableProviders(const std::string &runtimeLibrary = {});
-  static OnnxRuntimeInfo probeRuntime(const std::filesystem::path &runtimeLibrary);
+  static OnnxRuntimeInfo probeRuntime(const std::string &runtimeLibrary);
+  static OnnxProviderInfo testGpu(const OnnxSessionOptions &options);
   OnnxFloatRunResult runSingleFloat(const std::vector<float> &input,
                                     const std::vector<std::int64_t> &inputShape) const;
   std::vector<OnnxNamedFloatTensor> runFloat(

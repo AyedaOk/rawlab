@@ -2,10 +2,13 @@
 
 #include <onnxruntime_c_api.h>
 
+#include <QByteArray>
 #include <QLibrary>
+#include <QScopeGuard>
 #include <QString>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <bit>
 #include <cmath>
@@ -34,6 +37,20 @@ const OrtApi *compatibleApi(const OrtApiBase *base)
   return api;
 }
 
+const OrtApiBase *loadRuntime(QLibrary &library, const std::string &runtimeLibrary)
+{
+  const auto name = runtimeLibrary.empty() ? QStringLiteral("onnxruntime")
+    : QString::fromStdString(runtimeLibrary);
+  library.setFileName(name);
+  if(!library.load())
+    throw std::runtime_error{"Could not load ONNX Runtime library '" + name.toStdString()
+                             + "': " + library.errorString().toStdString()};
+  using GetApiBase = const OrtApiBase *(ORT_API_CALL *)();
+  const auto getApiBase = reinterpret_cast<GetApiBase>(library.resolve("OrtGetApiBase"));
+  if(!getApiBase) throw std::runtime_error{"ONNX Runtime library does not export OrtGetApiBase"};
+  return getApiBase();
+}
+
 struct RuntimeState
 {
   QLibrary library;
@@ -53,29 +70,24 @@ const OrtApi *ortApi(const std::string &runtimeLibrary = {})
   if(!state.api)
   {
     state.library.unload();
-    const QString name = runtimeLibrary.empty()
-      ? QStringLiteral("onnxruntime") : QString::fromStdString(runtimeLibrary);
-    state.library.setFileName(name);
-    if(!state.library.load())
-      throw std::runtime_error{"Could not load ONNX Runtime library '" + name.toStdString()
-                               + "': " + state.library.errorString().toStdString()};
-    using GetApiBase = const OrtApiBase *(*)();
-    const auto getApiBase = reinterpret_cast<GetApiBase>(state.library.resolve("OrtGetApiBase"));
-    if(!getApiBase) throw std::runtime_error{"ONNX Runtime library does not export OrtGetApiBase"};
-    const OrtApiBase *base = getApiBase();
+    const OrtApiBase *base = loadRuntime(state.library, runtimeLibrary);
     state.api = compatibleApi(base);
     state.version = base->GetVersionString() ? base->GetVersionString() : "unknown";
   }
   return state.api;
 }
 
-void throwIfOrtError(OrtStatus *status, const char *operation)
+void throwIfOrtError(const OrtApi &api, OrtStatus *status, const char *operation)
 {
   if(!status) return;
-  const OrtApi &api = *ortApi();
   std::string message = std::string{operation} + " failed: " + api.GetErrorMessage(status);
   api.ReleaseStatus(status);
   throw std::runtime_error{message};
+}
+
+void throwIfOrtError(OrtStatus *status, const char *operation)
+{
+  if(status) throwIfOrtError(*ortApi(), status, operation);
 }
 
 std::string tensorElementTypeName(const ONNXTensorElementDataType type)
@@ -176,11 +188,11 @@ std::vector<std::string> advertisedProviders(const OrtApi &api)
 {
   char **names = nullptr;
   int count = 0;
-  throwIfOrtError(api.GetAvailableProviders(&names, &count), "Ort GetAvailableProviders");
+  throwIfOrtError(api, api.GetAvailableProviders(&names, &count), "Ort GetAvailableProviders");
   std::vector<std::string> result;
   result.reserve(static_cast<std::size_t>(std::max(0, count)));
   for(int i = 0; i < count; ++i) result.emplace_back(names[i] ? names[i] : "");
-  throwIfOrtError(api.ReleaseAvailableProviders(names, count), "Ort ReleaseAvailableProviders");
+  throwIfOrtError(api, api.ReleaseAvailableProviders(names, count), "Ort ReleaseAvailableProviders");
   return result;
 }
 
@@ -225,6 +237,16 @@ bool appendProvider(const OrtApi &api, OrtSessionOptions *options,
     if(!status) status = api.UpdateTensorRTProviderOptions(providerOptions, keys, values, 1);
     if(!status) status = api.SessionOptionsAppendExecutionProvider_TensorRT_V2(options, providerOptions);
     if(providerOptions) api.ReleaseTensorRTProviderOptions(providerOptions);
+    if(!status) return true;
+    if(error) *error = api.GetErrorMessage(status);
+    api.ReleaseStatus(status);
+    return false;
+  }
+  if(std::string{mapping.id} == "rocm" && api.SessionOptionsAppendExecutionProvider_ROCM)
+  {
+    OrtROCMProviderOptions providerOptions;
+    providerOptions.device_id = std::max(0, deviceId);
+    OrtStatus *status = api.SessionOptionsAppendExecutionProvider_ROCM(options, &providerOptions);
     if(!status) return true;
     if(error) *error = api.GetErrorMessage(status);
     api.ReleaseStatus(status);
@@ -612,18 +634,11 @@ std::vector<OnnxProviderInfo> OnnxSession::availableProviders(const std::string 
   return result;
 }
 
-OnnxRuntimeInfo OnnxSession::probeRuntime(const std::filesystem::path &runtimeLibrary)
+OnnxRuntimeInfo OnnxSession::probeRuntime(const std::string &runtimeLibrary)
 {
-  const auto name = runtimeLibrary.empty() ? QStringLiteral("onnxruntime")
-    : QString::fromStdString(runtimeLibrary.string());
-  QLibrary library{name};
-  if(!library.load())
-    throw std::runtime_error{"Could not load ONNX Runtime library '" + name.toStdString()
-                             + "': " + library.errorString().toStdString()};
-  using GetApiBase = const OrtApiBase *(*)();
-  const auto getApiBase = reinterpret_cast<GetApiBase>(library.resolve("OrtGetApiBase"));
-  if(!getApiBase) throw std::runtime_error{"ONNX Runtime library does not export OrtGetApiBase"};
-  const OrtApiBase *base = getApiBase();
+  QLibrary library;
+  const auto unload = qScopeGuard([&] { if(library.isLoaded()) library.unload(); });
+  const OrtApiBase *base = loadRuntime(library, runtimeLibrary);
   const OrtApi &api = *compatibleApi(base);
   OnnxRuntimeInfo result;
   result.version = base->GetVersionString() ? base->GetVersionString() : "unknown";
@@ -632,6 +647,92 @@ OnnxRuntimeInfo OnnxSession::probeRuntime(const std::filesystem::path &runtimeLi
   for(const ProviderMapping &mapping : providers)
     if(isAdvertised(advertised, mapping)) result.providers.push_back({mapping.id, mapping.displayName});
   return result;
+}
+
+OnnxProviderInfo OnnxSession::testGpu(const OnnxSessionOptions &options)
+{
+  if(options.provider == "cpu")
+    throw std::runtime_error{"Select Auto or a GPU provider to test GPU inference."};
+  if(options.deviceId < 0)
+    throw std::runtime_error{"GPU device ID must be a non-negative integer."};
+
+  QLibrary library;
+  const auto unload = qScopeGuard([&] { if(library.isLoaded()) library.unload(); });
+  const OrtApi &api = *compatibleApi(loadRuntime(library, options.runtimeLibrary));
+  const auto available = advertisedProviders(api);
+  const ProviderMapping *provider = nullptr;
+  for(const auto &mapping : providers)
+  {
+    const std::string id = mapping.id;
+    if(id != "cuda" && id != "tensorrt" && id != "rocm") continue;
+    if((options.provider == "auto" || options.provider == id) && isAdvertised(available, mapping))
+    {
+      provider = &mapping;
+      break;
+    }
+  }
+  if(!provider)
+    throw std::runtime_error{options.provider == "auto"
+      ? "This ONNX Runtime does not advertise CUDA, TensorRT, or ROCm."
+      : "GPU inference testing is unavailable for the selected provider: " + options.provider};
+
+  try
+  {
+    const auto check = [&api](OrtStatus *status, const char *operation) {
+      throwIfOrtError(api, status, operation);
+    };
+    OrtEnv *env = nullptr;
+    check(api.CreateEnv(ORT_LOGGING_LEVEL_WARNING, "rawlab-gpu-test", &env), "Create test environment");
+    const std::unique_ptr<OrtEnv, decltype(api.ReleaseEnv)> envGuard{env, api.ReleaseEnv};
+    OrtSessionOptions *settings = nullptr;
+    check(api.CreateSessionOptions(&settings), "Create test session options");
+    const std::unique_ptr<OrtSessionOptions, decltype(api.ReleaseSessionOptions)> settingsGuard{
+      settings, api.ReleaseSessionOptions};
+    check(api.SetIntraOpNumThreads(settings, 1), "Set test session thread count");
+    check(api.AddSessionConfigEntry(settings, "session.disable_cpu_ep_fallback", "1"),
+          "Disable CPU fallback");
+    std::string providerError;
+    if(!appendProvider(api, settings, *provider, options.deviceId, &providerError))
+      throw std::runtime_error{providerError};
+
+    // ONNX IR 8, opset 13: y = Add(x, x), with x and y both float[4].
+    const auto model = QByteArray::fromHex(
+      "08083a3c0a0e0a01780a0178120179220341646412086770752d74657374"
+      "5a0f0a0178120a0a08080112040a020804620f0a0179120a0a08080112040a0208044202100d");
+    OrtSession *session = nullptr;
+    check(api.CreateSessionFromArray(env, model.constData(), static_cast<std::size_t>(model.size()),
+                                     settings, &session), "Create GPU test session");
+    const std::unique_ptr<OrtSession, decltype(api.ReleaseSession)> sessionGuard{session, api.ReleaseSession};
+    OrtMemoryInfo *memory = nullptr;
+    check(api.CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory),
+          "Create test tensor memory info");
+    const std::unique_ptr<OrtMemoryInfo, decltype(api.ReleaseMemoryInfo)> memoryGuard{memory, api.ReleaseMemoryInfo};
+    const auto tensor = [&](std::array<float, 4> &data) {
+      constexpr std::int64_t shape[]{4};
+      OrtValue *value = nullptr;
+      check(api.CreateTensorWithDataAsOrtValue(memory, data.data(), sizeof(float) * data.size(),
+                                                shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &value),
+            "Create test tensor");
+      return std::unique_ptr<OrtValue, decltype(api.ReleaseValue)>{value, api.ReleaseValue};
+    };
+    std::array input{1.0f, -2.0f, 4.0f, 0.5f};
+    std::array<float, 4> output{};
+    const auto inputTensor = tensor(input);
+    const auto outputTensor = tensor(output);
+    const OrtValue *inputValue = inputTensor.get();
+    OrtValue *outputValue = outputTensor.get();
+    const char *inputName = "x", *outputName = "y";
+    check(api.Run(session, nullptr, &inputName, &inputValue, 1, &outputName, 1, &outputValue),
+          "Run GPU test model");
+    if(output != std::array{2.0f, -4.0f, 8.0f, 1.0f})
+      throw std::runtime_error{"The test model returned unexpected values."};
+  }
+  catch(const std::runtime_error &error)
+  {
+    throw std::runtime_error{std::string{provider->displayName} + " device " + std::to_string(options.deviceId)
+                             + ": " + error.what()};
+  }
+  return {provider->id, provider->displayName};
 }
 
 }

@@ -121,6 +121,14 @@ int main(int argc, char **argv)
        if(!response.contains("progress")) return response;
      }
    };
+  const auto settings = send({{"operation", "settings"}});
+  const auto ignoredOverride = send({{"operation", "settings"}, {"runtimeLibrary", directory.filePath("missing-runtime")}});
+  if(settings["version"].toInt() != 1 || ignoredOverride["runtimeVersion"] != settings["runtimeVersion"]
+     || ignoredOverride["runtimeError"] != settings["runtimeError"]) return 1;
+  const auto cpuTest = send({{"operation", "settings_test_gpu"}, {"provider", "cpu"}, {"deviceId", 0}});
+  if(!cpuTest["error"].toString().contains("Select Auto or a GPU provider")) return 1;
+  const auto invalidDevice = send({{"operation", "settings_test_gpu"}, {"provider", "cuda"}, {"deviceId", -1}});
+  if(!invalidDevice["error"].toString().contains("GPU device ID")) return 1;
   server.write("{not-json}\n");
   server.waitForBytesWritten();
   while(!server.canReadLine()) if(!server.waitForReadyRead(10000)) return 1;

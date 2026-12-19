@@ -29,6 +29,44 @@ test('CUDA and settings errors have dismiss buttons', async ({page}) => {
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('GPU inference test uses the draft provider and device without saving', async ({page}) => {
+  await page.addInitScript(() => {
+    const models = {denoise:[],sharpen:[],provider:'cpu'};
+    Object.assign(window,{isTauri:true,__gpuTest:null,__TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
+      if(command === 'processing_models') return {models};
+      if(command !== 'desktop_control') return null;
+      switch(args.request.operation) {
+        case 'library_list': return {paths:[]};
+        case 'preset_list': return {names:[]};
+        case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,
+          providers:[{id:'cuda',name:'CUDA'}],runtimeError:''};
+        case 'settings_test_gpu':
+          (window as any).__gpuTest=args.request;
+          return {provider:'CUDA',deviceId:args.request.deviceId};
+        case 'settings_save': throw new Error('Unexpected save');
+        default: return null;
+      }
+    }}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Preferences',exact:true}).click();
+  const testGpu = page.getByRole('button',{name:'Test GPU inference'});
+  await expect(testGpu).toBeDisabled();
+  await page.getByRole('combobox',{name:'Provider'}).selectOption('cuda');
+  const device = page.getByLabel('GPU device ID');
+  await device.fill('2');
+  await testGpu.click();
+  const result = page.getByText('GPU inference passed on CUDA, device 2.');
+  await expect(result).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__gpuTest)).toEqual({
+    operation:'settings_test_gpu',provider:'cuda',deviceId:2,
+  });
+  await device.fill('3');
+  await expect(result).toHaveCount(0);
+  await page.getByRole('button',{name:'Discard changes'}).click();
+  await expect(testGpu).toBeDisabled();
+});
+
 test('catalog refresh exposes an already downloaded depth model for selection', async ({page}) => {
   await page.addInitScript(() => {
     let discovered=false, activeDepthModelId='', provider='cpu';

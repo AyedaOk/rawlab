@@ -1,6 +1,6 @@
 use std::{
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
 };
@@ -21,6 +21,17 @@ fn worker_response(response: serde_json::Value) -> Result<serde_json::Value, Str
 
 const INLINE_RECIPE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RECIPE_BYTES: usize = 64 * 1024 * 1024;
+
+fn validate_runtime_override(value: Option<&serde_json::Value>, allowed: impl FnOnce(&Path) -> bool) -> Result<(), String> {
+    if let Some(value) = value {
+        let path = value.as_str().ok_or("Invalid runtime library path")?;
+        let file = Path::new(path);
+        if !path.is_empty() && (!file.is_absolute() || !file.is_file() || !allowed(file)) {
+            return Err("Select the runtime library first".into());
+        }
+    }
+    Ok(())
+}
 
 fn prepare_worker_request(mut request: serde_json::Value, directory: &std::path::Path) -> Result<serde_json::Value, String> {
     let fields = request.as_object_mut().ok_or("Invalid worker request")?;
@@ -52,8 +63,20 @@ fn prepare_worker_request(mut request: serde_json::Value, directory: &std::path:
 
 #[cfg(test)]
 mod response_tests {
-    use super::{prepare_worker_request, worker_response};
+    use super::{prepare_worker_request, validate_runtime_override, worker_response};
     use serde_json::json;
+
+    #[test]
+    fn custom_runtime_overrides_require_an_allowed_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = json!(file.path());
+        assert!(validate_runtime_override(None, |_| false).is_ok());
+        assert!(validate_runtime_override(Some(&json!("")), |_| false).is_ok());
+        assert!(validate_runtime_override(Some(&json!(null)), |_| true).is_err());
+        assert!(validate_runtime_override(Some(&json!("relative.dll")), |_| true).is_err());
+        assert!(validate_runtime_override(Some(&path), |_| false).is_err());
+        assert!(validate_runtime_override(Some(&path), |candidate| candidate == file.path()).is_ok());
+    }
 
     #[test]
     fn single_recipes_use_only_owned_paths_across_workers() {
@@ -437,11 +460,13 @@ pub async fn processing_models(
 #[tauri::command]
 pub async fn desktop_control(app: tauri::AppHandle, engine: tauri::State<'_,Engine>, request: serde_json::Value) -> Result<serde_json::Value,String> {
     let operation=request["operation"].as_str().ok_or("Missing operation")?;
-    if !["settings","settings_save","settings_probe","model_add","model_remove","catalog","model_download","library_list","library_add","library_remove","library_metadata","library_metadata_save","preset_list","preset_load","preset_save","preset_delete","recipe_load","recipe_save","batch_create","batch_status","batch_retry","batch_cancel","batch_discard","batch_run"].contains(&operation) {return Err("Unsupported desktop operation".into());}
-    if operation == "settings_probe" {
-        if let Some(path) = request["runtimeLibrary"].as_str().filter(|path| !path.is_empty()) {
-            if !app.fs_scope().is_allowed(path) { return Err("Select the runtime library first".into()); }
-        }
+    if !["settings","settings_save","settings_probe","settings_test_gpu","model_add","model_remove","catalog","model_download","library_list","library_add","library_remove","library_metadata","library_metadata_save","preset_list","preset_load","preset_save","preset_delete","recipe_load","recipe_save","batch_create","batch_status","batch_retry","batch_cancel","batch_discard","batch_run"].contains(&operation) {return Err("Unsupported desktop operation".into());}
+    if ["settings_save", "settings_probe", "settings_test_gpu"].contains(&operation) {
+        validate_runtime_override(request.get("runtimeLibrary"), |file| app.fs_scope().is_allowed(file))?;
+    }
+    if operation == "settings_test_gpu" {
+        // A provider may fail during initialization. Keep the test out of the persistent workers.
+        return Engine::default().submit(app, request).await;
     }
     if ["model_add","recipe_load","recipe_save"].contains(&operation) {
         let path=request["path"].as_str().ok_or("Missing path")?;
