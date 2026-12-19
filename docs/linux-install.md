@@ -34,7 +34,7 @@ They work in Bash and fish. Use `sudo` only for system packages and installation
 ### Dependencies
 
 You need a C++20 compiler, CMake 3.25+, Ninja, pkg-config, Qt 6 Core/Gui/Network,
-LibRaw, libtiff, libpng, OpenSSL, and WebKitGTK 4.1 development files. Install Lensfun
+LibRaw, libtiff, libpng, libjxl 0.7+, OpenSSL, and WebKitGTK 4.1 development files. Install Lensfun
 for lens corrections. You also need Node.js 22.12+ with npm, current stable
 Rust/Cargo, and ONNX Runtime headers and a shared library.
 
@@ -49,7 +49,7 @@ and [rustup](https://rustup.rs/) for current toolchains.
 sudo apt update
 sudo apt install build-essential cmake ninja-build pkg-config curl \
   qt6-base-dev qt6-base-dev-tools libraw-dev libtiff-dev libpng-dev \
-  liblensfun-dev libssl-dev libwebkit2gtk-4.1-dev \
+  liblensfun-dev libjxl-dev libssl-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 ```
 
@@ -61,7 +61,7 @@ or Debian 12 and newer. Ubuntu 22.04's default CMake is too old.
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config curl \
   qt6-qtbase-devel LibRaw-devel libtiff-devel libpng-devel lensfun-devel \
-  openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel \
+  jpegxl-devel openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel \
   librsvg2-devel libXdo-devel
 ```
 
@@ -69,7 +69,7 @@ sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config curl \
 
 ```sh
 sudo pacman -S --needed base-devel cmake ninja pkgconf curl qt6-base \
-  libraw libtiff libpng lensfun openssl webkit2gtk-4.1 \
+  libraw libtiff libpng lensfun libjxl openssl webkit2gtk-4.1 \
   libappindicator-gtk3 librsvg xdotool
 ```
 

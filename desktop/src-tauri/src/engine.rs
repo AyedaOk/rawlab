@@ -536,7 +536,10 @@ pub async fn process_raw(
     };
     let version = source_version(&canonical)?;
     let size = preview_size.unwrap_or(4096).clamp(256, 4096);
-    let request = serde_json::json!({"operation":operation, "path":canonical.clone(), "recipe":recipe, "size":size, "quality":if high_quality{"high"}else{"fast"}, "output":output, "points":points, "resultId":result_id, "residual":residual});
+    let mut request = serde_json::json!({"operation":operation, "path":canonical.clone(), "recipe":recipe, "size":size, "quality":if high_quality{"high"}else{"fast"}, "output":output, "points":points, "resultId":result_id, "residual":residual});
+    if operation == "export_linear" && session.inner().is_some() {
+        request["darktableHandoff"] = serde_json::json!(true);
+    }
     let state = engine.inner();
     let generation = state.1.fetch_add(1, Ordering::AcqRel) + 1;
     let current_generation = state.1.clone();

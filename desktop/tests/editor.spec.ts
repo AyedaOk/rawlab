@@ -1,5 +1,37 @@
 import { test, expect } from '@playwright/test';
 
+test('Linear RGB DNG compression uses the saved preference', async ({page}) => {
+  await page.addInitScript(() => {
+    let linearDngJpegXl = false;
+    const models = {denoise:[],sharpen:[],provider:'cpu'};
+    Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{invoke:async(command:string,args:any) => {
+      if(command === 'processing_models') return {models};
+      if(command !== 'desktop_control') return null;
+      switch(args.request.operation) {
+        case 'library_list': return {paths:[]};
+        case 'preset_list': return {names:[]};
+        case 'settings': return {...models,sam:[],activeSamModelId:'',runtimeLibrary:'',deviceId:0,
+          providers:[],runtimeError:'',linearDngJpegXl};
+        case 'settings_save': linearDngJpegXl = args.request.linearDngJpegXl; return {saved:true};
+      }
+    }}});
+  });
+  await page.goto('/');
+  const preferences = page.getByRole('button',{name:'Preferences',exact:true});
+  await preferences.click();
+  const compression = page.getByLabel('Linear RGB DNG compression');
+  await expect(compression).toHaveValue('jpeg');
+  await compression.selectOption('jxl');
+  await page.getByRole('button',{name:'Discard changes'}).click();
+  await expect(compression).toHaveValue('jpeg');
+  await compression.selectOption('jxl');
+  await page.getByRole('button',{name:'Save changes'}).click();
+  await expect(page.getByText('Settings saved',{exact:true})).toBeVisible();
+  await page.getByRole('dialog',{name:'Preferences'}).getByRole('button',{name:'Close',exact:true}).click();
+  await preferences.click();
+  await expect(compression).toHaveValue('jxl');
+});
+
 test('CUDA and settings errors have dismiss buttons', async ({page}) => {
   await page.addInitScript(() => {
     const models = {denoise:[],sharpen:[],provider:'cpu'};

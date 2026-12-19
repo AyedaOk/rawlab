@@ -91,11 +91,17 @@ inline QJsonObject desktopControl(const QJsonObject &request, const std::functio
     result["sam"]=sam;result["activeSamModelId"]=settings.activeSamModelId;result["providers"]=providers;
     result["runtimeLibrary"]=settings.onnxRuntimeLibrary;result["deviceId"]=settings.onnxDeviceId;result["runtimeError"]=runtimeError;
     result["runtimeVersion"]=runtimeVersion;
+    result["linearDngJpegXl"]=settings.linearDngJpegXl;
     addModelInventory(result, settings);
     return result;
   }
   if(operation=="settings_save")
   {
+    if(request.contains("linearDngJpegXl"))
+    {
+      if(!request["linearDngJpegXl"].isBool()) throw std::runtime_error{"Invalid Linear RGB DNG compression"};
+      settings.linearDngJpegXl = request["linearDngJpegXl"].toBool();
+    }
     const auto provider=request["provider"].toString("auto");
     if(provider!="auto" && provider!="cpu" && provider!="cuda" && provider!="rocm" && provider!="tensorrt") throw std::runtime_error{"Unsupported ONNX provider"};
     const auto deviceId=request["deviceId"].toInt(-1);if(deviceId<0) throw std::runtime_error{"Device ID must be non-negative"};

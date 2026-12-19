@@ -15,9 +15,10 @@ type Settings = ModelCatalog & Runtime & {
   activeSamModelId: string;
   runtimeLibrary: string;
   deviceId: number;
+  linearDngJpegXl: boolean;
 };
 type Draft = Partial<Pick<Settings, "provider" | "deviceId" | "runtimeLibrary" | "activeSamModelId" |
-  "activeDepthModelId" | "defaultDenoiseModelId" | "defaultSharpenModelId">>;
+  "activeDepthModelId" | "defaultDenoiseModelId" | "defaultSharpenModelId" | "linearDngJpegXl">>;
 
 const pages = [
   { name: "Processing", icon: Cpu },
@@ -195,6 +196,16 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
               <button className="icon" aria-label="Dismiss runtime error" onClick={() => setRuntimeDismissed(true)}><X size={14} /></button>
             </div>}
             <p className="hint">Changing the runtime library takes effect after restarting RawLab. Provider detection does not test GPU inference.</p>
+            <div className="preferences-grid">
+              <label className="full-field"><span>Linear RGB DNG compression</span>
+                <select value={values.linearDngJpegXl ? "jxl" : "jpeg"}
+                  onChange={event => setDraft({ ...draft, linearDngJpegXl: event.target.value === "jxl" })}>
+                  <option value="jpeg">Lossless JPEG (default)</option>
+                  <option value="jxl">Lossless JPEG XL (experimental)</option>
+                </select>
+              </label>
+            </div>
+            {values.linearDngJpegXl && <p className="hint">Your editor needs to support JPEG XL compression in DNG 1.7. Direct Darktable handoffs use lossless JPEG.</p>}
           </fieldset>}
           {values && page === "Active models" && <fieldset className="preferences-section" disabled={!!busy}>
             <legend>Active models</legend>
@@ -353,6 +364,7 @@ export default function ModelManager({ applyModelSettings, setSettingsBusy, clos
         <button className="primary" disabled={!values || !!busy} onClick={() => void run("Saving settings…", async () => {
           const { provider, deviceId, activeSamModelId, activeDepthModelId, defaultDenoiseModelId, defaultSharpenModelId } = values!;
           await control({ operation: "settings_save", provider, deviceId, runtimeLibrary: draft.runtimeLibrary, activeSamModelId,
+            linearDngJpegXl: draft.linearDngJpegXl,
             activeDepthModelId: activeDepthModelId ?? "", defaultDenoiseModelId: defaultDenoiseModelId ?? "",
             defaultSharpenModelId: defaultSharpenModelId ?? "" });
           setDraft({});

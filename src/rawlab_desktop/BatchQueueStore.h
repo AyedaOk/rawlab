@@ -63,7 +63,8 @@ public:
     if(queue.snapshotId.isEmpty()) createSnapshot(queue);
     QJsonObject settings{{"provider", queue.settings.onnxProvider},
                          {"device", queue.settings.onnxDeviceId},
-                         {"runtime", queue.settings.onnxRuntimeLibrary}};
+                         {"runtime", queue.settings.onnxRuntimeLibrary},
+                         {"linearDngJpegXl", queue.settings.linearDngJpegXl}};
     const auto modelsJson = [](const auto &models) {
       QJsonArray array;
       for(const auto &model : models)
@@ -123,6 +124,7 @@ public:
     queue.settings.onnxProvider = settings["provider"].toString();
     queue.settings.onnxDeviceId = settings["device"].toInt();
     queue.settings.onnxRuntimeLibrary = settings["runtime"].toString();
+    queue.settings.linearDngJpegXl = settings["linearDngJpegXl"].toBool(false);
     const auto readModels = [](const QJsonArray &array, auto &models) {
       for(const auto &value : array)
       {

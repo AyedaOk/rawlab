@@ -7,6 +7,7 @@ if(PkgConfig_FOUND)
   pkg_check_modules(LibRaw QUIET IMPORTED_TARGET libraw)
   pkg_check_modules(LibTIFF QUIET IMPORTED_TARGET libtiff-4)
   pkg_check_modules(LibPNG QUIET IMPORTED_TARGET libpng)
+  pkg_check_modules(LibJXL QUIET IMPORTED_TARGET libjxl>=0.7)
   pkg_check_modules(Lensfun QUIET IMPORTED_TARGET lensfun)
 endif()
 
@@ -61,6 +62,23 @@ if(NOT TARGET PkgConfig::LibPNG)
   set(RAWLAB_LIBPNG_TARGET RawLab::LibPNG)
 else()
   set(RAWLAB_LIBPNG_TARGET PkgConfig::LibPNG)
+endif()
+
+if(TARGET PkgConfig::LibJXL)
+  set(RAWLAB_LIBJXL_TARGET PkgConfig::LibJXL)
+else()
+  find_path(RAWLAB_LIBJXL_INCLUDE_DIR NAMES jxl/encode.h
+    PATHS "${RAWLAB_DEPENDENCY_ROOT}/include")
+  find_library(RAWLAB_LIBJXL_LIBRARY NAMES jxl
+    PATHS "${RAWLAB_DEPENDENCY_ROOT}/lib" "${RAWLAB_DEPENDENCY_ROOT}/lib64")
+  if(NOT RAWLAB_LIBJXL_INCLUDE_DIR OR NOT RAWLAB_LIBJXL_LIBRARY)
+    message(FATAL_ERROR "libjxl 0.7 or newer headers/library not found")
+  endif()
+  add_library(RawLab::LibJXL UNKNOWN IMPORTED)
+  set_target_properties(RawLab::LibJXL PROPERTIES
+    IMPORTED_LOCATION "${RAWLAB_LIBJXL_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${RAWLAB_LIBJXL_INCLUDE_DIR}")
+  set(RAWLAB_LIBJXL_TARGET RawLab::LibJXL)
 endif()
 
 if(TARGET PkgConfig::Lensfun)

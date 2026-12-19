@@ -35,6 +35,8 @@ target_link_libraries(rawlab_core
     ${RAWLAB_LIBPNG_TARGET}
     Qt6::Core
     Threads::Threads
+  PRIVATE
+    ${RAWLAB_LIBJXL_TARGET}
 )
 
 rawlab_enable_warnings(rawlab_core)

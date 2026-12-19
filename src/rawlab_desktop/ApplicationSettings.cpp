@@ -93,6 +93,7 @@ ApplicationSettingsData ApplicationSettingsStore::load() const
   data.defaultSharpenModelId = settings.value("ai/defaultSharpenModel").toString();
   data.onnxDeviceId = std::max(0, settings.value(QStringLiteral("ai/deviceId"), 0).toInt());
   data.onnxRuntimeLibrary = settings.value(QStringLiteral("ai/runtimeLibrary")).toString();
+  data.linearDngJpegXl = settings.value(QStringLiteral("export/linearDngJpegXl"), false).toBool();
   const bool hasSavedSamModels = settings.contains(QStringLiteral("samModels/size"));
   if(hasSavedSamModels)
   {
@@ -206,6 +207,7 @@ void ApplicationSettingsStore::save(const ApplicationSettingsData &data) const
   settings.setValue("ai/defaultSharpenModel", data.defaultSharpenModelId);
   settings.setValue(QStringLiteral("ai/deviceId"), std::max(0, data.onnxDeviceId));
   settings.setValue(QStringLiteral("ai/runtimeLibrary"), data.onnxRuntimeLibrary);
+  settings.setValue(QStringLiteral("export/linearDngJpegXl"), data.linearDngJpegXl);
   settings.beginWriteArray("depthModels", data.depthModels.size());
   for(int i = 0; i < data.depthModels.size(); ++i)
   {

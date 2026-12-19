@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Homebrew dependencies
-        run: brew install cmake ninja pkg-config qt libraw libtiff libpng lensfun dylibbundler
+        run: brew install cmake ninja pkg-config qt libraw libtiff libpng lensfun jpeg-xl dylibbundler
 
       - uses: actions/setup-node@v4
         with:

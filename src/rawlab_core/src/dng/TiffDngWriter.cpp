@@ -4,6 +4,7 @@
 #include "rawlab/image/LensCorrection.h"
 #include "LosslessJpeg.h"
 
+#include <jxl/encode.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -14,7 +15,9 @@
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -113,12 +116,20 @@ void registerDngFields(TIFF *tif)
   TIFFMergeFieldInfo(tif, fields, static_cast<std::uint32_t>(std::size(fields)));
 }
 
-void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata)
+void setJpegXlDngVersion(TIFF *tif)
+{
+  constexpr std::uint8_t version[4] = {1, 7, 0, 0};
+  TIFFSetField(tif, TIFFTAG_DNGVERSION, version);
+  TIFFSetField(tif, TIFFTAG_DNGBACKWARDVERSION, version);
+}
+
+void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata, bool jpegXl)
 {
   const std::uint8_t dngVersion[4] = {1, 4, 0, 0};
   const std::uint8_t backwardVersion[4] = {1, 2, 0, 0};
   TIFFSetField(tif, TIFFTAG_DNGVERSION, dngVersion);
   TIFFSetField(tif, TIFFTAG_DNGBACKWARDVERSION, backwardVersion);
+  if(jpegXl) setJpegXlDngVersion(tif);
   TIFFSetField(tif, TIFFTAG_MAKE, "RawLab");
   TIFFSetField(tif, TIFFTAG_MODEL, "Linear sRGB");
   TIFFSetField(tif, TIFFTAG_UNIQUECAMERAMODEL, "RawLab Linear sRGB");
@@ -148,17 +159,53 @@ void writeLinearRgbMetadata(TIFF *tif, const raw::RawMetadata &metadata)
                                                    metadata.description.c_str());
 }
 
-std::vector<std::uint8_t> compressLinearRgb(const raw::RawImage &image,
-                                             int &width, int &height,
-                                             const image::OpticsOptions &optics)
+std::uint16_t quantizeLinearRgb(float value)
 {
-  const auto linear = image::renderLinearRgb(image, optics);
-  width = linear.width;
-  height = linear.height;
-  return losslessJpeg(linear.pixels, width, height, 3, [](float value) {
-    if(!std::isfinite(value)) throw std::invalid_argument{"Linear RGB contains a non-finite sample"};
-    return static_cast<std::uint16_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f));
-  });
+  if(!std::isfinite(value)) throw std::invalid_argument{"Linear RGB contains a non-finite sample"};
+  return static_cast<std::uint16_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f));
+}
+
+std::vector<std::uint8_t> compressJpegXl(std::span<const std::uint16_t> samples, int width, int height)
+{
+  const std::unique_ptr<JxlEncoder, decltype(&JxlEncoderDestroy)> encoder{
+    JxlEncoderCreate(nullptr), JxlEncoderDestroy};
+  if(!encoder) throw std::runtime_error{"Could not create JPEG XL encoder"};
+  const auto requireOk = [](JxlEncoderStatus status) {
+    if(status != JXL_ENC_SUCCESS) throw std::runtime_error{"Could not encode lossless JPEG XL DNG samples"};
+  };
+  JxlBasicInfo info;
+  JxlEncoderInitBasicInfo(&info);
+  info.xsize = width;
+  info.ysize = height;
+  info.bits_per_sample = 16;
+  info.uses_original_profile = JXL_TRUE;
+  requireOk(JxlEncoderSetBasicInfo(encoder.get(), &info));
+  JxlColorEncoding color;
+  JxlColorEncodingSetToLinearSRGB(&color, JXL_FALSE);
+  requireOk(JxlEncoderSetColorEncoding(encoder.get(), &color));
+  auto *frame = JxlEncoderFrameSettingsCreate(encoder.get(), nullptr);
+  if(!frame) throw std::runtime_error{"Could not create JPEG XL frame settings"};
+  requireOk(JxlEncoderSetFrameLossless(frame, JXL_TRUE));
+  requireOk(JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, 4));
+  const JxlPixelFormat format{3, JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
+  requireOk(JxlEncoderAddImageFrame(frame, &format, samples.data(), samples.size_bytes()));
+  JxlEncoderCloseInput(encoder.get());
+
+  std::vector<std::uint8_t> compressed(65536);
+  auto *next = compressed.data();
+  auto available = compressed.size();
+  auto status = JxlEncoderProcessOutput(encoder.get(), &next, &available);
+  while(status == JXL_ENC_NEED_MORE_OUTPUT)
+  {
+    const auto written = compressed.size() - available;
+    compressed.resize(compressed.size() * 2);
+    next = compressed.data() + written;
+    available = compressed.size() - written;
+    status = JxlEncoderProcessOutput(encoder.get(), &next, &available);
+  }
+  requireOk(status);
+  compressed.resize(compressed.size() - available);
+  return compressed;
 }
 
 bool validPositive(const std::optional<double> value)
@@ -613,14 +660,20 @@ void TiffDngWriter::writeCfaDng(const std::filesystem::path &path, const raw::Ra
 void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
                                        const raw::RawImage &image,
                                        const image::OpticsOptions &optics,
-                                       const DngPreviews *previews) const
+                                       const DngPreviews *previews, bool jpegXl,
+                                       const std::function<void()> &checkCancelled) const
 {
   if(image.width() <= 0 || image.height() <= 0)
     throw std::invalid_argument{"Invalid linear RGB image size"};
 
-  int width = 0;
-  int height = 0;
-  auto compressed = compressLinearRgb(image, width, height, optics);
+  const auto linear = image::renderLinearRgb(image, optics);
+  const int width = linear.width, height = linear.height;
+  if(width <= 0 || height <= 0 || linear.pixels.size() != static_cast<std::size_t>(width) * height * 3)
+    throw std::invalid_argument{"Invalid linear RGB sample dimensions"};
+  // Bound JPEG XL's working memory independently of the image height.
+  const int rowsPerStrip = jpegXl ? std::min(height, 256) : height;
+  constexpr std::uint16_t jpegXlCompression = 52546;
+  auto jpeg = jpegXl ? std::vector<std::uint8_t>{} : losslessJpeg(linear.pixels, width, height, 3, quantizeLinearRgb);
   const bool canonical = previews && validPreview(previews->thumbnail)
                          && validPreview(previews->display);
   if(previews && !canonical) throw std::invalid_argument{"Incomplete DNG JPEG previews"};
@@ -635,13 +688,14 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
     if(canonical)
     {
       setJpegPreviewFields(tif, previews->thumbnail, &image.metadata(), exifOffset, 2);
+      if(jpegXl) setJpegXlDngVersion(tif);
       setResolution(tif, image.metadata());
       writeJpegStrip(tif, previews->thumbnail);
       requireTiffOk(TIFFWriteDirectory(tif), "linear RGB DNG thumbnail directory");
       TIFFCreateDirectory(tif);
       registerDngFields(tif);
     }
-    writeLinearRgbMetadata(tif, image.metadata());
+    writeLinearRgbMetadata(tif, image.metadata(), jpegXl);
     setResolution(tif, image.metadata());
     TIFFSetField(tif, TIFFTAG_SUBFILETYPE, static_cast<std::uint32_t>(0));
     TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(width));
@@ -652,17 +706,35 @@ void TiffDngWriter::writeLinearRgbDng(const std::filesystem::path &path,
     constexpr std::uint16_t photometricLinearRaw = 34892;
     TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, photometricLinearRaw);
     TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
-    TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_JPEG);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(height));
+    requireTiffOk(TIFFSetField(tif, TIFFTAG_COMPRESSION, jpegXl ? jpegXlCompression : COMPRESSION_JPEG),
+                  "linear RGB DNG compression");
+    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(rowsPerStrip));
     const std::array<float, 3> blackLevel{0.0f, 0.0f, 0.0f};
     const std::array<std::uint32_t, 3> whiteLevel{65535, 65535, 65535};
     TIFFSetField(tif, TIFFTAG_BLACKLEVEL,
                  static_cast<std::uint32_t>(blackLevel.size()), blackLevel.data());
     TIFFSetField(tif, TIFFTAG_WHITELEVEL,
                  static_cast<std::uint32_t>(whiteLevel.size()), whiteLevel.data());
-    if(TIFFWriteRawStrip(tif, 0, compressed.data(), compressed.size())
-       != static_cast<tmsize_t>(compressed.size()))
-      throw std::runtime_error{"Could not write lossless linear RGB DNG samples"};
+    const auto writeStrip = [&](std::uint32_t strip, std::vector<std::uint8_t> compressed) {
+      if(TIFFWriteRawStrip(tif, strip, compressed.data(), compressed.size())
+         != static_cast<tmsize_t>(compressed.size()))
+        throw std::runtime_error{"Could not write lossless linear RGB DNG samples"};
+    };
+    if(jpegXl)
+    {
+      const auto rowSamples = static_cast<std::size_t>(width) * 3;
+      std::vector<std::uint16_t> samples(rowSamples * rowsPerStrip);
+      for(int y = 0; y < height; y += rowsPerStrip)
+      {
+        if(checkCancelled) checkCancelled();
+        const auto rows = std::min(rowsPerStrip, height - y);
+        const auto count = rowSamples * rows;
+        std::transform(linear.pixels.data() + y * rowSamples,
+                       linear.pixels.data() + y * rowSamples + count, samples.begin(), quantizeLinearRgb);
+        writeStrip(y / rowsPerStrip, compressJpegXl({samples.data(), count}, width, rows));
+      }
+    }
+    else writeStrip(0, std::move(jpeg));
     requireTiffOk(TIFFWriteDirectory(tif), "linear RGB DNG directory");
     if(canonical)
     {

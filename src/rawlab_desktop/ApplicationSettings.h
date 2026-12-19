@@ -42,6 +42,7 @@ struct SharpenModelDefinition
 struct ApplicationSettingsData
 {
   QString onnxRuntimeLibrary;
+  bool linearDngJpegXl = false;
   QString onnxProvider = QStringLiteral("auto");
   int onnxDeviceId = 0;
   QList<SamModelDefinition> samModels;

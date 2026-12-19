@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config g++ \
             qt6-base-dev qt6-base-dev-tools qt6-image-formats-plugins qt6-wayland \
-            libraw-dev libtiff-dev libpng-dev liblensfun-dev \
+            libraw-dev libtiff-dev libpng-dev liblensfun-dev libjxl-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libssl-dev patchelf
       - uses: actions/setup-node@v4

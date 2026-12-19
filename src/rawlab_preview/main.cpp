@@ -363,7 +363,8 @@ int main(int argc, char **argv)
                     const auto optics = opticsFromRecipe(recipe);
                     const auto previews = dngPreviews(*processedImage, optics);
                     rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(
-                      temporary.toStdString(), *processedImage, optics, &previews);
+                      temporary.toStdString(), *processedImage, optics, &previews,
+                      queue->settings.linearDngJpegXl, checkCancelled);
                   }
                    else {
                      const auto previews = dngPreviews(*processedImage, {});
@@ -494,7 +495,9 @@ int main(int argc, char **argv)
                 ? opticsFromRecipe(recipe) : rawlab::image::OpticsOptions{};
               const auto previews = dngPreviews(*processed, optics);
               if(operation == "export_linear")
-                rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(temporary.toStdString(), *processed, optics, &previews);
+                rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(temporary.toStdString(), *processed, optics, &previews,
+                  !request["darktableHandoff"].toBool() && ApplicationSettingsStore{}.load().linearDngJpegXl,
+                  checkCancelled);
               else
                 rawlab::dng::TiffDngWriter{}.writeCfaDng(temporary.toStdString(), *processed, &previews);
               checkCancelled();

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 namespace rawlab::dng {
@@ -35,7 +36,9 @@ public:
   void writeLinearRgbDng(const std::filesystem::path &path,
                            const raw::RawImage &image,
                            const image::OpticsOptions &optics = {},
-                           const DngPreviews *previews = nullptr) const;
+                           const DngPreviews *previews = nullptr,
+                           bool jpegXl = false,
+                           const std::function<void()> &checkCancelled = {}) const;
 };
 
 }

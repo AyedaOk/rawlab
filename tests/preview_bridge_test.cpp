@@ -15,9 +15,57 @@
 #include "../src/rawlab_preview/ResidualDisplay.h"
 #include <array>
 #include <QDataStream>
+#include <jxl/decode.h>
 #include <tiffio.h>
 #include <cmath>
 #include <iostream>
+#include <memory>
+
+bool losslessJpegXlDng(const std::string &path, int width, int height,
+                       const std::vector<std::uint16_t> &expected)
+{
+  const std::unique_ptr<TIFF, decltype(&TIFFClose)> tif{TIFFOpen(path.c_str(), "r"), TIFFClose};
+  std::uint8_t *version = nullptr, *backwardVersion = nullptr;
+  std::uint16_t ifdCount = 0;
+  toff_t *ifds = nullptr;
+  if(!tif || !TIFFGetField(tif.get(), TIFFTAG_DNGVERSION, &version) || version[1] != 7
+     || !TIFFGetField(tif.get(), TIFFTAG_DNGBACKWARDVERSION, &backwardVersion) || backwardVersion[1] != 7
+     || !TIFFGetField(tif.get(), TIFFTAG_SUBIFD, &ifdCount, &ifds) || ifdCount != 2
+     || !TIFFSetSubDirectory(tif.get(), ifds[0])) return false;
+  std::uint16_t compression = 0, photometric = 0;
+  std::uint32_t rowsPerStrip = 0;
+  TIFFGetField(tif.get(), TIFFTAG_COMPRESSION, &compression);
+  TIFFGetField(tif.get(), TIFFTAG_PHOTOMETRIC, &photometric);
+  TIFFGetField(tif.get(), TIFFTAG_ROWSPERSTRIP, &rowsPerStrip);
+  if(compression != 52546 || photometric != 34892 || rowsPerStrip != 256
+     || TIFFNumberOfStrips(tif.get()) != (height + rowsPerStrip - 1) / rowsPerStrip) return false;
+  const JxlPixelFormat format{3, JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
+  for(std::uint32_t strip = 0; strip < TIFFNumberOfStrips(tif.get()); ++strip)
+  {
+    const auto bytes = TIFFRawStripSize(tif.get(), strip);
+    if(bytes <= 0) return false;
+    std::vector<std::uint8_t> compressed(bytes);
+    if(TIFFReadRawStrip(tif.get(), strip, compressed.data(), bytes) != bytes) return false;
+    const std::unique_ptr<JxlDecoder, decltype(&JxlDecoderDestroy)> decoder{
+      JxlDecoderCreate(nullptr), JxlDecoderDestroy};
+    if(!decoder || JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS
+       || JxlDecoderSetInput(decoder.get(), compressed.data(), compressed.size()) != JXL_DEC_SUCCESS) return false;
+    JxlDecoderCloseInput(decoder.get());
+    const auto y = strip * rowsPerStrip;
+    const auto rows = std::min(rowsPerStrip, static_cast<std::uint32_t>(height) - y);
+    JxlBasicInfo info;
+    if(JxlDecoderProcessInput(decoder.get()) != JXL_DEC_BASIC_INFO
+       || JxlDecoderGetBasicInfo(decoder.get(), &info) != JXL_DEC_SUCCESS
+       || info.xsize != static_cast<std::uint32_t>(width) || info.ysize != rows
+       || info.bits_per_sample != 16 || info.num_color_channels != 3
+       || JxlDecoderProcessInput(decoder.get()) != JXL_DEC_NEED_IMAGE_OUT_BUFFER) return false;
+    std::vector<std::uint16_t> pixels(static_cast<std::size_t>(width) * rows * 3);
+    if(JxlDecoderSetImageOutBuffer(decoder.get(), &format, pixels.data(), pixels.size() * sizeof(pixels[0])) != JXL_DEC_SUCCESS
+       || JxlDecoderProcessInput(decoder.get()) != JXL_DEC_FULL_IMAGE
+       || !std::equal(pixels.begin(), pixels.end(), expected.begin() + static_cast<std::size_t>(y) * width * 3)) return false;
+  }
+  return true;
+}
 
 bool hasWindowsExifPointer(const QString &path)
 {
@@ -322,6 +370,25 @@ int main(int argc, char **argv)
     std::cout << "Packaged CFA and Linear RGB DNG exports passed\n";
     return 0;
   }
+  // Use a nonuniform fixture that crosses a strip boundary and ends with a short strip.
+  std::vector<float> jpegXlCfa(64 * 270);
+  for(std::size_t i = 0; i < jpegXlCfa.size(); ++i) jpegXlCfa[i] = (i * 37) % 4096;
+  auto jpegXlMetadata = brightMetadata;
+  jpegXlMetadata.activeArea = {0, 0, 64, 270};
+  const rawlab::raw::RawImage jpegXlImage{64, 270, std::move(jpegXlCfa), jpegXlMetadata};
+  const auto jpegXlPath = directory.filePath("jpeg-xl.dng").toStdString();
+  const auto referencePath = directory.filePath("jpeg-xl-reference.dng").toStdString();
+  QImage thumbnail{16, 16, QImage::Format_RGB888};
+  thumbnail.fill(Qt::black);
+  QByteArray jpeg;
+  QBuffer jpegBuffer{&jpeg};
+  if(!jpegBuffer.open(QIODevice::WriteOnly) || !thumbnail.save(&jpegBuffer, "JPEG")) return 1;
+  const rawlab::dng::JpegPreview encodedPreview{{jpeg.begin(), jpeg.end()}, 16, 16};
+  const rawlab::dng::DngPreviews previews{encodedPreview, encodedPreview};
+  rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(referencePath, jpegXlImage, {}, &previews);
+  rawlab::dng::TiffDngWriter{}.writeLinearRgbDng(jpegXlPath, jpegXlImage, {}, &previews, true);
+  if(!losslessJpegXlDng(jpegXlPath, 64, 270, linearDngSamples(referencePath, 64, 270)))
+  { std::cerr << "JPEG XL DNG samples or metadata differ\n"; return 1; }
   QJsonObject batch{{"operation", "batch_create"},
                     {"sources", QJsonArray{input}},
                     {"outputDirectory", directory.path()},

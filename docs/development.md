@@ -78,6 +78,13 @@ XYZ-D65-to-sRGB matrix, D65 illuminant, unity neutral/analog balance, and explic
 three-channel black/white levels. Normal sharpening applies to both export modes
 and defaults to Off. AI sharpening and Lensfun optical corrections require Linear RGB output.
 
+**Preferences → Processing → Linear RGB DNG compression** switches between
+lossless JPEG (SOF3, the default) and experimental lossless JPEG XL. Both preserve
+the same 16-bit samples and use `.dng`. JPEG XL requires a reader that supports
+JPEG XL-compressed DNG 1.7. Batch recovery retains the compression choice made
+when the batch was created. Direct Darktable handoffs use lossless JPEG for
+compatibility.
+
 Preserve black/white levels, CFA layout, active area, camera identity, white balance,
 color matrices, and calibration illuminants. Export available exposure and lens
 metadata, plus JPEG thumbnails and display previews. Do not copy GPS, MakerNotes,
