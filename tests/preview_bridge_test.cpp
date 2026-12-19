@@ -12,6 +12,8 @@
 #include <QBuffer>
 #include <QFile>
 #include "LinearDngSamples.h"
+#include "../src/rawlab_preview/ResidualDisplay.h"
+#include <array>
 #include <QDataStream>
 #include <tiffio.h>
 #include <cmath>
@@ -44,6 +46,31 @@ int main(int argc, char **argv)
   QCoreApplication application{argc, argv};
   const bool exportOnly = argc == 3 && QString::fromLocal8Bit(argv[2]) == "--export-only";
   if(argc != 2 && !exportOnly) return 1;
+  if(!exportOnly)
+  {
+    using Mode = ResidualDisplay::Mode;
+    using Pixel = std::array<std::uint8_t, 3>;
+    const float rgb[]{0.0625f, -0.03125f, 0.015625f};
+    const auto check = [&](ResidualDisplay display, Pixel expected) {
+      Pixel actual{};
+      display.render(rgb, actual.data());
+      if(actual == expected) return true;
+      std::cerr << "Residual mode " << static_cast<int>(display.mode) << " at " << display.gain
+                << "x produced " << +actual[0] << ',' << +actual[1] << ',' << +actual[2] << '\n';
+      return false;
+    };
+    // Negative Rec. 709 luma shifts every chroma channel above its RGB counterpart.
+    if(!check({Mode::Luminance, 4}, {119, 119, 119})
+       || !check({Mode::Chroma, 4}, {199, 104, 152})
+       || !check({Mode::Rgb, 4}, {191, 96, 143})
+       || !check({Mode::Rgb, 2}, {159, 112, 135})
+       || !check({}, {255, 64, 159})) return 1;
+
+    const float extremes[]{-0.125f, 0.125f, 0.015625f};
+    Pixel clipped{};
+    ResidualDisplay{Mode::Rgb, 16}.render(extremes, clipped.data());
+    if(clipped != Pixel{0, 255, 191}) return 1;
+  }
   QTemporaryDir directory;
   if(!directory.isValid()) return 1;
   rawlab::raw::RawMetadata metadata;

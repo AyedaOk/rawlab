@@ -1,6 +1,7 @@
 #include "rawlab/raw/LibRawDecoder.h"
 #include "rawlab/image/RawPreview.h"
 #include "ProcessingSession.h"
+#include "ResidualDisplay.h"
 #include "DesktopControl.h"
 #include "BatchModelSnapshot.h"
 #include "BatchRecipeSnapshot.h"
@@ -28,13 +29,6 @@ static std::uint8_t displayByte(float value)
                               : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
   return static_cast<std::uint8_t>(std::lround(255.0f * std::clamp(value, 0.0f, 1.0f)));
 }
-
-struct ResidualDisplay
-{
-  enum class Mode { Luminance, Chroma, Rgb };
-  Mode mode = Mode::Rgb;
-  int gain = 8;
-};
 
 static ResidualDisplay residualDisplay(const QJsonValue &value)
 {
@@ -66,18 +60,7 @@ static QImage linearDisplay(rawlab::image::LinearRawPreview preview,
       auto *pixel = display.scanLine(y) + x * 3;
       const std::size_t offset = (static_cast<std::size_t>(y) * linear.width + x) * 3U;
       if(residual)
-      {
-        const auto mode = residual->mode;
-        const float *rgb = linear.pixels.data() + offset;
-        const float luma = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
-        for(int channel = 0; channel < 3; ++channel)
-        {
-          const float value = mode == ResidualDisplay::Mode::Luminance ? luma
-            : mode == ResidualDisplay::Mode::Chroma ? rgb[channel] - luma : rgb[channel];
-          pixel[channel] = static_cast<std::uint8_t>(std::lround(
-            255.0f * std::clamp(0.5f + residual->gain * value, 0.0f, 1.0f)));
-        }
-      }
+        residual->render(linear.pixels.data() + offset, pixel);
       else for(int channel = 0; channel < 3; ++channel)
         pixel[channel] = displayByte(linear.pixels[offset + channel]);
     }
